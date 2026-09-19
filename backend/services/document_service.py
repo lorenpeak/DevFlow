@@ -449,27 +449,39 @@ class DocumentService:
         conversation_messages: List[Dict[str, str]],
     ) -> AsyncGenerator[Dict, None]:
         llm = get_tracked_llm(LlmStep.API_DOCS_GENERATE.value, temperature=0.3)
-        lc_messages = _build_lc_messages(conversation_messages)
+        # 不复用澄清对话的 chat history，避免模型继续进入“待确认/征求确认”模式
         sections = compose_prompt_sections(load_skill_bundle("api-docs"))
         skill_section = _build_skill_section(sections, title="团队接口规范与参考示例")
         conversation_text = _format_conversation_context(conversation_messages)
         conversation_section = (
-            f"\n\n澄清对话摘要：\n\n{conversation_text}\n\n"
+            f"\n\n澄清对话摘要（仅作背景参考）：\n\n{conversation_text}\n\n"
             if conversation_text
             else ""
         )
-        lc_messages.append(HumanMessage(
-            content=(
-                f"以下是已确认的产品需求文档（PRD）：\n\n{prd_content}"
-                f"{conversation_section}"
-                f"{skill_section}"
-                f"{API_DOCS_GENERATION_PROMPT}"
-                "\n\n额外要求："
-                "\n1. 遵循 skill 中的团队接口规范。"
-                "\n2. 参考示例的路径、参数表、错误码写法。"
-                "\n3. 规范内化为设计结果，不堆砌原文。"
-            )
-        ))
+        lc_messages = [
+            SystemMessage(
+                content=(
+                    "你是一位资深后端架构师，负责基于已有 PRD 直接输出完整的 HTTP 接口文档。"
+                    "不要向用户征求确认，不要输出待确认清单或默认方案确认稿。"
+                    "PRD 中存在待确认、模糊或未决项时，按合理默认方案落到接口设计中，"
+                    "可在参数说明中简要写明假设，然后继续生成完整文档。"
+                )
+            ),
+            HumanMessage(
+                content=(
+                    f"以下是已确认的产品需求文档（PRD）：\n\n{prd_content}"
+                    f"{conversation_section}"
+                    f"{skill_section}"
+                    f"{API_DOCS_GENERATION_PROMPT}"
+                    "\n\n额外要求："
+                    "\n1. 遵循 skill 中的团队接口规范。"
+                    "\n2. 参考示例的路径、参数表、错误码写法。"
+                    "\n3. 规范内化为设计结果，不堆砌原文。"
+                    "\n4. 直接输出完整接口文档正文，不要先问用户确认。"
+                    "\n5. 不要以“阻塞级待确认项”“请确认默认方案”等理由停在确认阶段。"
+                )
+            ),
+        ]
 
         draft = ""
         async for chunk in llm.astream(lc_messages):

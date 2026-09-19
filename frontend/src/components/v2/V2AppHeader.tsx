@@ -22,8 +22,8 @@ export default function V2AppHeader({
             <Sparkles className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-slate-900">Vibe Coding v2</div>
-            <div className="text-xs text-slate-500">结构化需求工作台</div>
+            <div className="text-sm font-semibold text-slate-900">HarnessPRD</div>
+            <div className="text-xs text-slate-500">AI 结构化需求工作台</div>
           </div>
         </div>
         <div className="flex items-center gap-3">
