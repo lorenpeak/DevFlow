@@ -94,15 +94,69 @@ def test_prompts_sections():
     content = """
 ## 1. 项目总览提示词
 ## 2. 功能开发提示词
-### 功能A
+### 邮箱注册
+实现邮箱注册与登录。
 ## 3. 接口实现提示词
 ## 4. 前端开发提示词
 ## 5. 代码审查提示词
 """
+    prd = """
+## 2. 功能需求
+### MVP 功能（v1）
+| 功能名称 | 功能描述 | 用户价值 |
+|---------|---------|---------|
+| 邮箱注册 | 仅邮箱 | 身份 |
+"""
     result = run_quality_gate(
         "prompts",
         content,
-        {"prd_content": "| 功能名称 |\n| a |", "api_docs_content": "x"},
+        {"prd_content": prd, "api_docs_content": "x"},
     )
     assert result["doc_type"] == "prompts"
     assert any(c["id"] == "prompts.section.context" and c["passed"] for c in result["checks"])
+    cov = next(c for c in result["checks"] if c["id"] == "prompts.feature.mvp_coverage")
+    assert cov["passed"] is True
+
+
+def test_prompts_mvp_coverage_allows_split_and_catches_missing():
+    prd = """
+### MVP 功能（v1）
+| 功能名称 | 功能描述 | 用户价值 |
+|---------|---------|---------|
+| 邮箱注册 | 仅邮箱 | 身份 |
+| 图文发帖 | 最多9图 | UGC |
+"""
+    # 拆细覆盖两个 MVP → 通过（条数 > MVP）
+    ok = """
+## 1. 项目总览提示词
+## 2. 功能开发提示词
+### 邮箱注册-前端
+邮箱注册表单
+### 邮箱注册-后端
+邮箱注册接口
+### 图文发帖
+发帖与图片校验
+## 3. 接口实现提示词
+## 4. 前端开发提示词
+## 5. 代码审查提示词
+"""
+    result_ok = run_quality_gate("prompts", ok, {"prd_content": prd, "api_docs_content": "x"})
+    cov_ok = next(c for c in result_ok["checks"] if c["id"] == "prompts.feature.mvp_coverage")
+    assert cov_ok["passed"] is True
+    assert result_ok["passed"] is True
+
+    # 漏掉「图文发帖」→ 失败
+    bad = """
+## 1. 项目总览提示词
+## 2. 功能开发提示词
+### 邮箱注册
+仅邮箱
+## 3. 接口实现提示词
+## 4. 前端开发提示词
+## 5. 代码审查提示词
+"""
+    result_bad = run_quality_gate("prompts", bad, {"prd_content": prd, "api_docs_content": "x"})
+    cov_bad = next(c for c in result_bad["checks"] if c["id"] == "prompts.feature.mvp_coverage")
+    assert cov_bad["passed"] is False
+    assert "图文发帖" in (cov_bad.get("detail") or "")
+    assert result_bad["passed"] is False

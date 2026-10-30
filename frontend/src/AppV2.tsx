@@ -31,6 +31,7 @@ import ClarificationStage from './components/v2/ClarificationStage';
 import V2AppHeader from './components/v2/V2AppHeader';
 import SessionLoadErrorPage, { SessionLoadingPage } from './components/v2/SessionLoadErrorPage';
 import { getTemplateById } from './components/structured-form/formTemplates';
+import { getEvalFrozenCase } from './evals/frozenCases';
 import { V2_PAGE_CLASS } from './constants/v2Layout';
 import { CLARIFICATION_SYSTEM_PROMPT } from './constants/clarificationPrompt';
 import { buildConversationSeed } from './utils/clarificationSeed';
@@ -81,6 +82,7 @@ export default function AppV2() {
   const [error, setError] = useState('');
   const [formErrors, setFormErrors] = useState<StructuredFormErrors>({});
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
+  const [selectedEvalCaseId, setSelectedEvalCaseId] = useState<string | null>(null);
   const [prdGenerationStage, setPrdGenerationStage] = useState<PrdGenerationStage>('idle');
   const [prdReviewResult, setPrdReviewResult] = useState<PrdReviewResult | null>(null);
   const [prdBaselineConfirmed, setPrdBaselineConfirmed] = useState(false);
@@ -423,7 +425,18 @@ export default function AppV2() {
     const template = getTemplateById(id);
     if (!template) return;
     setSelectedTemplateId(id);
+    setSelectedEvalCaseId(null);
     setFormData(JSON.parse(JSON.stringify(template.data)) as StructuredFormData);
+    setFormErrors({});
+    setError('');
+  };
+
+  const handleSelectEvalCase = (id: string) => {
+    const evalCase = getEvalFrozenCase(id);
+    if (!evalCase) return;
+    setSelectedEvalCaseId(evalCase.id);
+    setSelectedTemplateId(evalCase.templateId);
+    setFormData(JSON.parse(JSON.stringify(evalCase.form)) as StructuredFormData);
     setFormErrors({});
     setError('');
   };
@@ -432,6 +445,7 @@ export default function AppV2() {
     setFormData(JSON.parse(JSON.stringify(DEFAULT_FORM)) as StructuredFormData);
     setFormErrors({});
     setSelectedTemplateId(null);
+    setSelectedEvalCaseId(null);
     setError('');
   };
 
@@ -785,6 +799,7 @@ export default function AppV2() {
       formData,
       formErrors,
       selectedTemplateId,
+      selectedEvalCaseId,
       isTemplateFilled,
       hasFormContent,
       actionLocked,
@@ -799,6 +814,7 @@ export default function AppV2() {
         setFormErrors((prev) => ({ ...prev, ui_pages: undefined }));
       },
       onSelectTemplate: handleSelectTemplate,
+      onSelectEvalCase: handleSelectEvalCase,
       onClearForm: handleClearForm,
       onStartClarification: () => void startStructuredConversation(),
     }),
@@ -806,6 +822,7 @@ export default function AppV2() {
       formData,
       formErrors,
       selectedTemplateId,
+      selectedEvalCaseId,
       isTemplateFilled,
       hasFormContent,
       actionLocked,

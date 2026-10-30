@@ -2,6 +2,7 @@ import { MessageSquare } from 'lucide-react';
 import MvpFeatureRowEditor from '../structured-form/MvpFeatureRowEditor';
 import UiPageRowEditor from '../structured-form/UiPageRowEditor';
 import FormTemplatePicker from '../structured-form/FormTemplatePicker';
+import { getEvalFrozenCase } from '../../evals/frozenCases';
 import { getTemplateById } from '../structured-form/formTemplates';
 import {
   FieldError,
@@ -18,6 +19,7 @@ export type StructuredRequirementsFormProps = {
   formData: StructuredFormData;
   formErrors: StructuredFormErrors;
   selectedTemplateId: string | null;
+  selectedEvalCaseId: string | null;
   isTemplateFilled: boolean;
   hasFormContent: boolean;
   actionLocked: boolean;
@@ -26,6 +28,7 @@ export type StructuredRequirementsFormProps = {
   onMvpFeaturesChange: (rows: MvpFeatureRow[]) => void;
   onUiPagesChange: (rows: UiPageRow[]) => void;
   onSelectTemplate: (id: string) => void;
+  onSelectEvalCase: (id: string) => void;
   onClearForm: () => void;
   onStartClarification: () => void;
 };
@@ -34,6 +37,7 @@ export default function StructuredRequirementsForm({
   formData,
   formErrors,
   selectedTemplateId,
+  selectedEvalCaseId,
   isTemplateFilled,
   hasFormContent,
   actionLocked,
@@ -42,9 +46,12 @@ export default function StructuredRequirementsForm({
   onMvpFeaturesChange,
   onUiPagesChange,
   onSelectTemplate,
+  onSelectEvalCase,
   onClearForm,
   onStartClarification,
 }: StructuredRequirementsFormProps) {
+  const filledEvalCase = selectedEvalCaseId ? getEvalFrozenCase(selectedEvalCaseId) : undefined;
+
   return (
     <>
       <div className="mb-6">
@@ -57,18 +64,26 @@ export default function StructuredRequirementsForm({
         </button>
         <h1 className="text-2xl font-semibold text-slate-900">结构化需求录入</h1>
         <p className="mt-2 text-sm leading-relaxed text-slate-500">
-          填写结构化表单后进入澄清对话，逐步生成 PRD 与下游文档。
+          填写结构化表单后进入澄清对话，逐步生成 PRD 与下游文档。评测采集可点「评测冻结」一键填入后跳过澄清。
         </p>
         <div className="mt-3">
           <FormTemplatePicker
             selectedTemplateId={selectedTemplateId}
+            selectedEvalCaseId={selectedEvalCaseId}
             onSelectTemplate={onSelectTemplate}
+            onSelectEvalCase={onSelectEvalCase}
             onClear={onClearForm}
             hasFormContent={hasFormContent}
           />
-          {isTemplateFilled && selectedTemplateId && (
+          {filledEvalCase && (
+            <p className="mt-2 text-xs text-amber-700">
+              已填入评测冻结输入 {filledEvalCase.id}/{filledEvalCase.version}
+              （含枚举与超限规则）。可跳过澄清直接生成 PRD。
+            </p>
+          )}
+          {!filledEvalCase && isTemplateFilled && selectedTemplateId && (
             <p className="mt-2 text-xs text-slate-400">
-              当前表单与「{getTemplateById(selectedTemplateId)?.label}」模板一致
+              当前表单与「{getTemplateById(selectedTemplateId)?.label}」模板一致（行业模板不含评测级细规则）
             </p>
           )}
         </div>

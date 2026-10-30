@@ -28,10 +28,11 @@ def _section_present(content: str, pattern: str) -> bool:
     return bool(re.search(pattern, content, re.IGNORECASE | re.MULTILINE))
 
 
-def _count_mvp_table_rows(prd_content: str) -> int:
+def _iter_mvp_table_rows(prd_content: str) -> List[str]:
+    """提取 PRD MVP 表「功能名称」列。"""
     lines = prd_content.splitlines()
     in_table = False
-    count = 0
+    names: List[str] = []
     for line in lines:
         stripped = line.strip()
         if re.search(r"\|\s*功能名称\s*\|", stripped, re.IGNORECASE):
@@ -39,11 +40,18 @@ def _count_mvp_table_rows(prd_content: str) -> int:
             continue
         if in_table:
             if stripped.startswith("|") and not re.match(r"^\|\s*[-—:]+\s*\|", stripped):
-                if not re.search(r"功能名称", stripped, re.IGNORECASE):
-                    count += 1
+                if re.search(r"功能名称", stripped, re.IGNORECASE):
+                    continue
+                cells = [c.strip() for c in stripped.strip("|").split("|")]
+                if cells and cells[0]:
+                    names.append(cells[0])
             elif stripped and not stripped.startswith("|"):
                 break
-    return count
+    return names
+
+
+def _count_mvp_table_rows(prd_content: str) -> int:
+    return len(_iter_mvp_table_rows(prd_content))
 
 
 def _scope_has_content(content: str, keyword: str) -> bool:
@@ -138,12 +146,51 @@ def _run_api_docs_checks(content: str) -> List[Dict[str, Any]]:
     ]
 
 
+def _prompts_feature_section(content: str) -> str:
+    """截取「功能开发」到下一大类章节之前（接口实现/前端开发/代码审查）。"""
+    match = re.search(r"功能开发[\s\S]*", content, re.IGNORECASE)
+    if not match:
+        return ""
+    section = match.group(0)
+    cut = re.search(
+        r"\n##\s*[0-9.]*\s*(?:接口实现|前端开发|代码审查|API Implementation|Frontend|Code Review)",
+        section,
+        re.IGNORECASE,
+    )
+    if cut:
+        section = section[: cut.start()]
+    return section
+
+
 def _count_prompt_feature_headings(content: str) -> int:
-    section_match = re.search(r"功能开发[\s\S]*", content, re.IGNORECASE)
-    if not section_match:
+    section = _prompts_feature_section(content)
+    if not section:
         return 0
-    section = section_match.group(0)
     return len(re.findall(r"^###\s+", section, re.MULTILINE))
+
+
+def _normalize_feature_key(text: str) -> str:
+    return re.sub(r"\s+", "", text or "").lower()
+
+
+def _mvp_names_covered_in_prompts(
+    prompts_content: str,
+    mvp_names: List[str],
+) -> tuple[List[str], List[str]]:
+    """返回 (covered_names, missing_names)。允许一个 MVP 对应多条功能提示词。"""
+    section = _prompts_feature_section(prompts_content)
+    haystack = _normalize_feature_key(section)
+    covered: List[str] = []
+    missing: List[str] = []
+    for name in mvp_names:
+        key = _normalize_feature_key(name)
+        if len(key) < 2:
+            continue
+        if key in haystack:
+            covered.append(name)
+        else:
+            missing.append(name)
+    return covered, missing
 
 
 def _run_prompts_checks(content: str, context: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
@@ -194,26 +241,53 @@ def _run_prompts_checks(content: str, context: Optional[Dict[str, Any]] = None) 
     prd_content = (context.get("prd_content") or "").strip()
     feature_headings = _count_prompt_feature_headings(content)
     if prd_content:
-        expected = _count_mvp_table_rows(prd_content)
-        if expected == 0:
-            expected = max(1, len(re.findall(r"^\|\s*[^|]+\s*\|", prd_content, re.MULTILINE)) - 1)
-        diff = abs(feature_headings - expected) if expected else 0
-        checks.append(
-            _check(
-                "prompts.feature.count",
-                "功能提示词数量",
-                expected == 0 or diff <= 1,
-                severity="high",
-                detail=None
-                if expected == 0 or diff <= 1
-                else f"功能开发提示词 {feature_headings} 条，PRD MVP 约 {expected} 条",
+        mvp_names = _iter_mvp_table_rows(prd_content)
+        if not mvp_names:
+            # 无标准 MVP 表时退化为：至少有一条功能提示词
+            checks.append(
+                _check(
+                    "prompts.feature.mvp_coverage",
+                    "功能提示词覆盖 MVP",
+                    feature_headings >= 1,
+                    severity="high",
+                    detail=None
+                    if feature_headings >= 1
+                    else "未解析到 MVP 功能表，且功能开发下无 ### 提示词",
+                )
             )
-        )
+        else:
+            covered, missing = _mvp_names_covered_in_prompts(content, mvp_names)
+            # 允许拆细：条数可以大于 MVP；必须覆盖全部 MVP 名称，且至少 1 条功能提示词
+            passed = not missing and feature_headings >= 1
+            detail = None
+            if missing:
+                preview = "、".join(missing[:5])
+                more = f" 等 {len(missing)} 项" if len(missing) > 5 else ""
+                detail = (
+                    f"功能开发未覆盖 MVP：{preview}{more}；"
+                    f"已覆盖 {len(covered)}/{len(mvp_names)}，功能提示词 {feature_headings} 条"
+                )
+            elif feature_headings < 1:
+                detail = "功能开发章节下未识别到 ### 功能提示词"
+            else:
+                detail = (
+                    f"已覆盖 MVP {len(covered)}/{len(mvp_names)}，"
+                    f"功能提示词 {feature_headings} 条（允许大于 MVP 行数）"
+                )
+            checks.append(
+                _check(
+                    "prompts.feature.mvp_coverage",
+                    "功能提示词覆盖 MVP",
+                    passed,
+                    severity="high",
+                    detail=detail,
+                )
+            )
     else:
         checks.append(
             _check(
-                "prompts.feature.count",
-                "功能提示词数量",
+                "prompts.feature.mvp_coverage",
+                "功能提示词覆盖 MVP",
                 True,
                 severity="low",
                 detail="skipped",
