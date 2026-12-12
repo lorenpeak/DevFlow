@@ -16,14 +16,14 @@ export default function V2AppHeader({
 }: V2AppHeaderProps) {
   return (
     <header className="z-20 flex-shrink-0 border-b border-slate-200 bg-white shadow-sm">
-      <div className={`${V2_PAGE_CLASS} flex items-center justify-between gap-4 py-3`}>
+      <div className={`${V2_PAGE_CLASS} flex flex-wrap items-center justify-between gap-3 py-3`}>
         <div className="flex items-center gap-3">
           <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-slate-900 text-white">
             <Sparkles className="h-4 w-4" />
           </div>
           <div>
-            <div className="text-sm font-semibold text-slate-900">HarnessPRD</div>
-            <div className="text-xs text-slate-500">AI 结构化需求工作台</div>
+            <div className="text-sm font-semibold text-slate-900">DevFlow</div>
+            <div className="text-xs text-slate-500">需求驱动的 AI 开发工作台</div>
           </div>
         </div>
         <div className="flex items-center gap-3">
@@ -37,12 +37,12 @@ export default function V2AppHeader({
           <button
             type="button"
             onClick={onResetPage}
-            title="清空本次任务的全部进度与内容"
+            title="重置当前页面，后台编码任务仍会继续"
             className="rounded-lg border border-red-200 bg-red-50 px-3 py-1.5 text-sm font-medium text-red-700 transition-colors hover:border-red-300 hover:bg-red-100"
           >
-            结束当前任务
+            重置工作台
           </button>
-          <a href="/" className="text-sm text-slate-500 hover:text-slate-800">
+          <a href="/legacy" className="text-sm text-slate-500 hover:text-slate-800">
             返回旧版
           </a>
         </div>

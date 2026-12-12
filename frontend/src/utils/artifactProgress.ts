@@ -7,7 +7,8 @@ export type ArtifactId =
   | 'clarification'
   | 'prd'
   | 'api-docs'
-  | 'prompts';
+  | 'prompts'
+  | 'coding';
 
 export type ArtifactStatus = 'pending' | 'active' | 'done';
 
@@ -39,6 +40,8 @@ export type ArtifactProgressHandlers = {
   onGoPrd: () => void;
   onGoApiDocs: () => void;
   onGoPrompts: () => void;
+  onGoCoding: () => void;
+  codingAvailable: boolean;
 };
 
 function hasClarificationContent(messages: Message[]): boolean {
@@ -49,6 +52,7 @@ function hasClarificationContent(messages: Message[]): boolean {
 }
 
 function getActiveArtifactId(entryMode: EntryMode, viewState: V2ViewState): ArtifactId {
+  if (viewState === 'coding') return 'coding';
   if (viewState === 'chatting') return 'clarification';
   if (viewState === 'generating-prd' || viewState === 'review-prd') return 'prd';
   if (viewState === 'generating-api-docs' || viewState === 'review-api-docs') return 'api-docs';
@@ -105,6 +109,13 @@ export function buildArtifactNodes(
   const promptsDone = Boolean(input.promptsContent.trim());
   const clarificationDone = hasClarificationContent(input.messages);
   const requirementsDone = isRequirementsDone(input);
+  const canEnter = activeId !== 'coding' && promptsDone && handlers.codingAvailable;
+  const coding: ArtifactNode = {
+    ...buildNode('coding', '编码执行与验收', false, activeId, handlers.onGoCoding),
+    clickable: canEnter,
+    onClick: canEnter ? handlers.onGoCoding : undefined,
+    title: canEnter || activeId === 'coding' ? '编码执行与验收' : '生成提示词后可进入',
+  };
 
   if (input.entryMode === 'structured') {
     return [
@@ -113,6 +124,7 @@ export function buildArtifactNodes(
       buildNode('prd', 'PRD', prdDone, activeId, handlers.onGoPrd),
       buildNode('api-docs', '接口文档', apiDone, activeId, handlers.onGoApiDocs),
       buildNode('prompts', '提示词', promptsDone, activeId, handlers.onGoPrompts),
+      coding,
     ];
   }
 
@@ -121,6 +133,7 @@ export function buildArtifactNodes(
       buildNode('prd', 'PRD', prdDone, activeId, handlers.onGoPrd),
       buildNode('api-docs', '接口文档', apiDone, activeId, handlers.onGoApiDocs),
       buildNode('prompts', '提示词', promptsDone, activeId, handlers.onGoPrompts),
+      coding,
     ];
   }
 
@@ -131,5 +144,6 @@ export function buildArtifactNodes(
     nodes.push(buildNode('api-docs', '接口文档', apiDone, activeId, handlers.onGoApiDocs));
   }
   nodes.push(buildNode('prompts', '提示词', promptsDone, activeId, handlers.onGoPrompts));
+  nodes.push(coding);
   return nodes;
 }

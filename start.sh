@@ -10,18 +10,18 @@ PIP_MIRROR="https://pypi.tuna.tsinghua.edu.cn/simple/"
 # 国内 npm 镜像（淘宝）
 NPM_MIRROR="https://registry.npmmirror.com"
 
-echo "🚀 启动 HarnessPRD..."
+echo "🚀 启动 DevFlow..."
 echo ""
 
 # 检查 Python
 if ! command -v python3 &>/dev/null; then
-  echo "❌ 未找到 Python3，请先安装 Python 3.8+"
+  echo "❌ 未找到 Python3，请先安装 Python 3.11+"
   exit 1
 fi
 
 # 检查 Node.js
 if ! command -v node &>/dev/null; then
-  echo "❌ 未找到 Node.js，请先安装 Node.js 18+"
+  echo "❌ 未找到 Node.js，请先安装 Node.js 20+"
   exit 1
 fi
 
@@ -48,7 +48,7 @@ fi
 # 启动后端
 echo "✅ 启动后端 (http://localhost:8000)..."
 cd "$BACKEND_DIR"
-"$VENV_DIR/bin/python" -m uvicorn main:app --host 0.0.0.0 --port 8000 --reload &
+"$VENV_DIR/bin/python" -m uvicorn main:app --host 127.0.0.1 --port 8000 &
 BACKEND_PID=$!
 
 # 等待后端启动

@@ -24,6 +24,7 @@ STAGE_LABELS: Dict[str, str] = {
     "review-api-docs": "接口文档",
     "generating-prompts": "提示词",
     "review-prompts": "提示词",
+    "coding": "编码执行与验收",
 }
 
 ENTRY_MODE_FORM_STAGE: Dict[str, str] = {

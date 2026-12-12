@@ -94,6 +94,10 @@ async def api_stream_job(job_id: str):
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="任务不存在") from exc
 
+    if job["artifact"] == "coding":
+        from fastapi.responses import RedirectResponse
+        return RedirectResponse(f"/api/coding-runs/{job_id}/stream")
+
     async def generate():
         current = get_job(job_id)
         yield _sse_line(_build_snapshot_event(current))

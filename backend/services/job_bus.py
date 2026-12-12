@@ -6,8 +6,8 @@ from typing import Dict, List
 _subscribers: Dict[str, List[asyncio.Queue]] = {}
 
 
-def subscribe(job_id: str) -> asyncio.Queue:
-    queue: asyncio.Queue = asyncio.Queue()
+def subscribe(job_id: str, maxsize: int = 0) -> asyncio.Queue:
+    queue: asyncio.Queue = asyncio.Queue(maxsize=maxsize)
     _subscribers.setdefault(job_id, []).append(queue)
     return queue
 
@@ -25,5 +25,13 @@ def unsubscribe(job_id: str, queue: asyncio.Queue) -> None:
 
 
 async def publish(job_id: str, event: dict) -> None:
+    publish_nowait(job_id, event)
+
+
+def publish_nowait(job_id: str, event: dict) -> None:
+    """Broadcast on the subscriber event loop. Worker threads use call_soon_threadsafe."""
     for queue in list(_subscribers.get(job_id, [])):
-        await queue.put(event)
+        # Bounded coding subscribers can recover gaps from their durable journal.
+        if queue.full():
+            queue.get_nowait()
+        queue.put_nowait(event)

@@ -28,6 +28,7 @@ import SummaryDiffPanel from './components/SummaryDiffPanel';
 import StreamErrorBanner from './components/StreamErrorBanner';
 import FormEntryStage from './components/v2/FormEntryStage';
 import ClarificationStage from './components/v2/ClarificationStage';
+import CodingStage from './components/v2/CodingStage';
 import V2AppHeader from './components/v2/V2AppHeader';
 import SessionLoadErrorPage, { SessionLoadingPage } from './components/v2/SessionLoadErrorPage';
 import { getTemplateById } from './components/structured-form/formTemplates';
@@ -366,6 +367,24 @@ export default function AppV2() {
     }
   }, [buildDeliveryContext, ensureSessionCreated]);
 
+  const codingAvailable = !!sessionId && !jobGen.isJobRunning && !jobGen.isOptimizingJob && !isSavingSession;
+  const enterCoding = useCallback(async () => {
+    if (!sessionId || !codingAvailable) return;
+    setIsSavingSession(true);
+    try {
+      await flushPendingSave();
+      const saved = await saveSession({ ...buildSessionSnapshot(), viewState: 'coding' }, sessionId);
+      if (!saved) {
+        setError('方案未保存，暂时无法启动编码。请重试。');
+        return;
+      }
+      setError('');
+      setViewState('coding');
+    } finally {
+      setIsSavingSession(false);
+    }
+  }, [buildSessionSnapshot, codingAvailable, sessionId]);
+
   const artifactHandlers = useMemo(
     () => ({
       onGoRequirements: () => {
@@ -381,11 +400,13 @@ export default function AppV2() {
       onGoApiDocs: () => {
         if (apiDocsContent.trim()) setViewState('review-api-docs');
       },
+      codingAvailable,
+      onGoCoding: () => void enterCoding(),
       onGoPrompts: () => {
         if (promptsContent.trim()) setViewState('review-prompts');
       },
     }),
-    [hasClarification, prdContent, apiDocsContent, promptsContent],
+    [hasClarification, prdContent, apiDocsContent, promptsContent, codingAvailable, enterCoding],
   );
 
   const artifactNodes = useMemo(
@@ -932,6 +953,10 @@ export default function AppV2() {
           />
         )}
 
+        {viewState === 'coding' && sessionId && (
+          <CodingStage key={sessionId} sessionId={sessionId} onBack={() => setViewState('review-prompts')} />
+        )}
+
         {isDocumentStage(viewState) && (
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {viewState === 'generating-prd' && (
@@ -1082,9 +1107,15 @@ export default function AppV2() {
                   },
                   {
                     label: '导出交付包',
-                    variant: 'primary',
+                    variant: 'secondary',
                     onClick: () => void handleExportDelivery(),
                     disabled: jobGen.isOptimizingJob || !exportGate.allowed,
+                  },
+                  {
+                    label: '编码执行与验收',
+                    variant: 'primary',
+                    onClick: () => void enterCoding(),
+                    disabled: !codingAvailable || !promptsContent.trim(),
                   },
                 ]}
                 onOptimize={(instruction) =>

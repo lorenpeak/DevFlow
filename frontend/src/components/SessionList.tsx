@@ -66,7 +66,7 @@ export default function SessionList() {
             </div>
             <div>
               <div className="text-sm font-semibold text-slate-900">我的方案</div>
-              <div className="text-xs text-slate-500">已保存的需求收集方案</div>
+              <div className="text-xs text-slate-500">DevFlow · 需求与编码记录</div>
             </div>
           </div>
           <div className="flex items-center gap-3">
@@ -78,7 +78,7 @@ export default function SessionList() {
               <Plus className="h-4 w-4" />
               新建方案
             </button>
-            <a href="/" className="text-sm text-slate-500 hover:text-slate-800">返回旧版</a>
+            <a href="/legacy" className="text-sm text-slate-500 hover:text-slate-800">返回旧版</a>
           </div>
         </div>
       </header>

@@ -2,6 +2,7 @@
 
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
@@ -44,29 +45,13 @@ def test_empty_api_docs_binding():
 def test_invalid_skill_raises():
     from services import skill_loader
 
-    original = skill_loader._load_bindings_config
-    skill_loader._load_bindings_config.cache_clear()
-    skill_loader.load_skill_manifest.cache_clear()
-
-    try:
-        import yaml
-
-        config_path = skill_loader.get_config_path()
-        backup = config_path.read_text(encoding="utf-8")
-        bad_config = yaml.safe_load(backup)
-        bad_config["bindings"]["test-invalid"] = {"skills": ["nonexistent-skill-xyz"]}
-        config_path.write_text(yaml.dump(bad_config, allow_unicode=True), encoding="utf-8")
-        skill_loader._load_bindings_config.cache_clear()
-
+    bindings = {"test-invalid": {"skills": ["nonexistent-skill-xyz"]}}
+    with patch.object(skill_loader, "_load_bindings_config", return_value=bindings):
         try:
             load_skill_bundle("test-invalid")
             raise AssertionError("应抛出配置校验异常")
         except ValueError as exc:
             assert "nonexistent-skill-xyz" in str(exc)
-    finally:
-        config_path.write_text(backup, encoding="utf-8")
-        skill_loader._load_bindings_config.cache_clear()
-        skill_loader.load_skill_manifest.cache_clear()
 
 
 def test_api_docs_bundle():

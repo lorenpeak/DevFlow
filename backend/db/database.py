@@ -101,11 +101,19 @@ def init_db() -> None:
             SET status = 'failed',
                 error = COALESCE(error, '服务重启，任务中断'),
                 updated_at = ?
-            WHERE status = 'running'
+            WHERE status IN ('running', 'pending') AND artifact != 'coding'
             """,
             (_now_iso(),),
         )
         conn.commit()
+        interrupted = conn.execute("""
+            SELECT id FROM generation_jobs
+            WHERE artifact='coding' AND status IN ('running', 'pending')
+        """).fetchall()
+    if interrupted:
+        from services.coding_recovery import recover_job
+        for row in interrupted:
+            recover_job(row["id"])
 
 
 @contextmanager

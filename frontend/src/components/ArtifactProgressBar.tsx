@@ -22,7 +22,7 @@ export default function ArtifactProgressBar({ nodes }: ArtifactProgressBarProps)
           if (isActive) {
             buttonClass +=
               'bg-primary-50 text-primary-800 font-semibold cursor-default';
-          } else if (isDone) {
+          } else if (isDone || canClick) {
             buttonClass += canClick
               ? 'text-slate-600 hover:bg-slate-50 cursor-pointer'
               : 'text-slate-600';

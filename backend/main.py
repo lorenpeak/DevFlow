@@ -3,6 +3,7 @@ import logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from core.config import settings
+from api.coding_runs import router as coding_runs_router
 from api.jobs import router as jobs_router
 from api.conversation import router as conversation_router
 from api.config import router as config_router
@@ -14,8 +15,8 @@ from middleware.request_id import RequestIdMiddleware
 logging.basicConfig(level=getattr(logging, settings.log_level.upper(), logging.INFO))
 
 app = FastAPI(
-    title="Vibe Coding API",
-    description="对话式需求收集平台 API",
+    title="DevFlow API",
+    description="需求驱动的 AI 开发工作台",
     version="1.0.0"
 )
 
@@ -35,6 +36,7 @@ app.add_middleware(
 # 注册路由
 app.include_router(conversation_router)
 app.include_router(jobs_router)
+app.include_router(coding_runs_router)
 app.include_router(config_router)
 app.include_router(session_router)
 app.include_router(documents_router)
@@ -42,7 +44,7 @@ app.include_router(documents_router)
 
 @app.get("/")
 async def root():
-    return {"message": "Vibe Coding API 运行中", "version": "1.0.0"}
+    return {"message": "DevFlow API 运行中", "version": "1.0.0"}
 
 
 @app.get("/health")

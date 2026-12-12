@@ -11,7 +11,8 @@ export type V2ViewState =
   | 'generating-api-docs'
   | 'review-api-docs'
   | 'generating-prompts'
-  | 'review-prompts';
+  | 'review-prompts'
+  | 'coding';
 
 export type EntryMode = 'structured' | 'prd' | 'prompts';
 

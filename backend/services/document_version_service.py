@@ -649,8 +649,9 @@ def restore_version(
             "restored_from_version_id": source_row["id"],
             "restored_from_version_no": source_row["version_no"],
         }
-        if source_meta.get("run_summary"):
-            meta["run_summary"] = source_meta["run_summary"]
+        for key in ("run_summary", "derived_from", "job_status"):
+            if key in source_meta:
+                meta[key] = source_meta[key]
 
         max_row = conn.execute(
             "SELECT MAX(version_no) AS m FROM document_versions WHERE document_id = ?",
@@ -710,8 +711,7 @@ def build_metadata_from_job(
             review = None
     if review:
         meta["review"] = review
-    if failed:
-        meta["job_status"] = "failed"
+    meta["job_status"] = "failed" if failed else "completed"
     return meta
 
 

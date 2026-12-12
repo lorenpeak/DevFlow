@@ -64,7 +64,7 @@ def get_conflicting_running_job(session_id: str, artifact: str) -> Optional[Dict
         rows = conn.execute(
             """
             SELECT * FROM generation_jobs
-            WHERE session_id = ? AND status = 'running'
+            WHERE session_id = ? AND status IN ('pending', 'running')
             ORDER BY created_at DESC
             """,
             (session_id,),
@@ -96,32 +96,35 @@ def create_job(session_id: str, artifact: str, payload: dict) -> str:
     if existing:
         raise JobConflictError(existing["id"])
 
+    with get_connection() as conn:
+        job_id = insert_job(conn, session_id, artifact, payload)
+        conn.commit()
+    return job_id
+
+
+def insert_job(conn, session_id: str, artifact: str, payload: dict) -> str:
+    """Insert in the caller's transaction. Coding jobs require validated, frozen input."""
     job_id = str(uuid.uuid4())
     now = _now_iso()
-    if artifact == "prd":
-        initial_phase = "writing"
-    else:
-        initial_phase = "generating"
-    with get_connection() as conn:
-        conn.execute(
-            """
-            INSERT INTO generation_jobs (
-                id, session_id, artifact, status, phase, payload_json,
-                draft_content, previous_draft, review_json, result_json, error,
-                created_at, updated_at
-            ) VALUES (?, ?, ?, 'pending', ?, ?, '', '', NULL, NULL, NULL, ?, ?)
-            """,
-            (
-                job_id,
-                session_id,
-                artifact,
-                initial_phase,
-                json.dumps(payload, ensure_ascii=False),
-                now,
-                now,
-            ),
-        )
-        conn.commit()
+    initial_phase = {"prd": "writing", "coding": "queued"}.get(artifact, "generating")
+    conn.execute(
+        """
+        INSERT INTO generation_jobs (
+            id, session_id, artifact, status, phase, payload_json,
+            draft_content, previous_draft, review_json, result_json, error,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, 'pending', ?, ?, '', '', NULL, NULL, NULL, ?, ?)
+        """,
+        (
+            job_id,
+            session_id,
+            artifact,
+            initial_phase,
+            json.dumps(payload, ensure_ascii=False),
+            now,
+            now,
+        ),
+    )
     return job_id
 
 

@@ -1,6 +1,7 @@
 """Generation Job 后台执行 — 复用 document_service generator"""
 
 import asyncio
+from hashlib import sha256
 import json
 import logging
 import time
@@ -8,7 +9,7 @@ from typing import Any, Dict, Optional
 
 from core.request_context import get_request_id
 from services.document_service import DocumentService
-from services.job_bus import publish
+from services.job_bus import publish, publish_nowait
 from services.job_service import get_job, set_draft_content, update_job
 from services.llm_metrics import RunMetricsCollector, log_run_summary
 from services.skill_loader import bundle_to_injected_meta, load_skill_bundle
@@ -130,6 +131,7 @@ def _build_derived_from(
     if prd_current:
         derived["prd_version_id"] = prd_current["id"]
         derived["prd_version_no"] = prd_current["version_no"]
+        derived["prd_sha256"] = sha256((payload.get("prd_content") or "").strip().encode()).hexdigest()
     if artifact == "prompts":
         api_docs_content = (payload.get("api_docs_content") or "").strip()
         if not api_docs_content:
@@ -139,6 +141,7 @@ def _build_derived_from(
             if api_current:
                 derived["api_docs_version_id"] = api_current["id"]
                 derived["api_docs_version_no"] = api_current["version_no"]
+                derived["api_docs_sha256"] = sha256(api_docs_content.encode()).hexdigest()
     return derived
 
 
@@ -348,6 +351,9 @@ async def _run_chunk_job(job_id: str, artifact: str, stream_factory) -> None:
     payload = json.loads(job["payload_json"])
     session_id = job["session_id"]
     seed_context_documents_from_payload(session_id, artifact, payload)
+    # Bind dependencies to the actual input, even when the user edits during generation.
+    derived_from = _build_derived_from(session_id, artifact, payload)
+    extra_metadata = {"derived_from": derived_from} if derived_from else None
     update_job(job_id, status="running", phase="generating")
     sync_session_active_job(session_id, job_id, artifact)
 
@@ -379,8 +385,6 @@ async def _run_chunk_job(job_id: str, artifact: str, stream_factory) -> None:
             elif et == "done":
                 final_content = event.get("content") or draft
                 review = event.get("review") or review
-                derived_from = _build_derived_from(session_id, artifact, payload)
-                extra_metadata = {"derived_from": derived_from} if derived_from else None
                 update_job(
                     job_id,
                     status="completed",
@@ -405,8 +409,6 @@ async def _run_chunk_job(job_id: str, artifact: str, stream_factory) -> None:
 
         job_after = get_job(job_id)
         if job_after["status"] == "running":
-            derived_from = _build_derived_from(session_id, artifact, payload)
-            extra_metadata = {"derived_from": derived_from} if derived_from else None
             update_job(job_id, status="completed", phase="done", draft_content=draft)
             _sync_document_before_session(
                 session_id,
@@ -433,8 +435,67 @@ async def _run_chunk_job(job_id: str, artifact: str, stream_factory) -> None:
         await _finish_run_summary(job_id, run, None, artifact=artifact)
 
 
+async def run_coding_job(job_id: str) -> None:
+    from pathlib import Path
+
+    from coding_engine.core.config import settings as engine_settings
+    from coding_engine.core.paths import run_dir
+    from coding_engine.reviewers.command import CommandReviewer
+    from coding_engine.services.project_context import seal_artifacts
+    from coding_engine.services.run_service import RunService
+    from coding_engine.utils.redaction import redact_text
+    from services.coding_inputs import validate_target
+
+    loop = asyncio.get_running_loop()
+
+    def execute():
+        payload = json.loads(get_job(job_id)["payload_json"])
+        update_job(job_id, status="running", phase="planning")
+        validate_target(payload["path"], payload["mode"])
+
+        def relay(event):
+            if event.event_type == "RUN_STARTED":
+                update_job(job_id, phase="executing")
+            data = {"type": "progress", **event.model_dump(mode="json")}
+            # The engine owns a worker thread. Only the FastAPI loop touches asyncio.Queue.
+            loop.call_soon_threadsafe(publish_nowait, job_id, data)
+
+        service = RunService(
+            run_id=job_id, on_event=relay, trace=payload["trace"], sources=payload["sources"],
+            planner=payload["planner"], max_task_attempts=payload["max_attempts"],
+            reviewer=CommandReviewer(restricted=engine_settings.coding_review_mode == "standard"),
+            commit_on_success=False,
+        )
+        args = {k: payload[k] for k in ("path", "requirement", "strategy", "max_tasks", "executor")}
+        if payload["mode"] == "create":
+            run = service.create(**args, output="silent")
+        else:
+            run = service.update(**args, output="silent", update_mode="requirement", audit_report_path=None)
+        seal_artifacts(run_dir(Path(payload["path"]), job_id), payload["trace"])
+        return run
+
+    try:
+        run = await asyncio.to_thread(execute)
+        error = None if run.status == "SUCCESS" else run.error_message or "编码任务未通过"
+    except Exception as exc:
+        logger.exception("Coding job failed: %s", job_id)
+        error = redact_text(exc) or "编码任务异常中断"
+
+    event = {"type": "error" if error else "done", "run_id": job_id, "message": error}
+    await asyncio.to_thread(update_job, job_id, status="failed" if error else "completed",
+                            phase="done", error=error, result_json=json.dumps(event, ensure_ascii=False))
+    await publish(job_id, event)
+
+
+_coding_tasks: set[asyncio.Task] = set()
+
+
 def schedule_job(job_id: str, artifact: str) -> None:
-    if artifact == "prd":
+    if artifact == "coding":
+        task = asyncio.create_task(run_coding_job(job_id))
+        _coding_tasks.add(task)
+        task.add_done_callback(_coding_tasks.discard)
+    elif artifact == "prd":
         asyncio.create_task(run_prd_job(job_id))
     elif artifact == "api-docs":
         asyncio.create_task(run_api_docs_job(job_id))

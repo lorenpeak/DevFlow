@@ -3,7 +3,7 @@ from typing import List
 
 from dotenv import load_dotenv
 from pydantic import AliasChoices, Field
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
@@ -26,11 +26,11 @@ class Settings(BaseSettings):
     )
 
     # 服务器配置
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8000
 
     # CORS 配置
-    cors_origins: str = "http://localhost:5173,http://localhost:3000"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
 
     # 观测日志
     log_llm_metrics: bool = True
@@ -44,10 +44,7 @@ class Settings(BaseSettings):
     token_estimator: str = "tiktoken"
     token_encoding: str = "cl100k_base"
 
-    class Config:
-        env_file = ENV_FILE
-        case_sensitive = False
-        extra = "ignore"
+    model_config = SettingsConfigDict(env_file=ENV_FILE, case_sensitive=False, extra="ignore")
 
     @property
     def cors_origins_list(self) -> List[str]:
