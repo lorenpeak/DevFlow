@@ -1,6 +1,7 @@
 """Immutable inputs per run and one replaceable section in project memory."""
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -8,6 +9,36 @@ from coding_engine.core.exceptions import ProjectValidationError
 
 BEGIN = "<!-- devflow:begin -->"
 END = "<!-- devflow:end -->"
+
+
+def workspace_digest(target: Path) -> str | None:
+    """A paused check applies to the verified sources only. Fail closed on unreadable trees."""
+    ignored = {".git", ".coding-agent", ".venv", "venv", "node_modules", "dist", "build",
+               ".npm-cache", "__pycache__", ".pytest_cache", ".next", "coverage", ".vite"}
+    digest = hashlib.sha256()
+    remaining = 256 * 1024 * 1024
+
+    def fail(exc: OSError) -> None:
+        raise exc
+
+    try:
+        for root, dirs, names in os.walk(target, onerror=fail):
+            dirs[:] = sorted(d for d in dirs if d not in ignored)
+            for name in dirs + sorted(names):
+                path = Path(root) / name
+                if path.is_symlink() or path.resolve() != path:
+                    return None
+                if not path.is_file():
+                    continue
+                remaining -= path.stat().st_size
+                if remaining < 0:
+                    return None
+                digest.update(path.relative_to(target).as_posix().encode("utf8") + b"\x00")
+                with path.open("rb") as stream:
+                    digest.update(hashlib.file_digest(stream, "sha256").digest())
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return digest.hexdigest()
 
 
 def bind_context(directory: Path, previous: str, requirement: str, trace: dict, sources: dict) -> str:
@@ -36,7 +67,7 @@ def seal_artifacts(directory: Path, trace: dict) -> dict:
         "source.json", "input.md", "memory.md", "plan.json", "events.jsonl", "report.md",
         "git_before.json", "git_after.json", "git_commit.json",
     )]
-    for pattern in ("tasks/*/attempts.json", "tasks/*/attempt-*/executor.log",
+    for pattern in ("tasks/*/attempts.json", "tasks/*/preflight.json", "tasks/*/attempt-*/executor.log",
                     "tasks/*/attempt-*/verification.log", "tasks/*/attempt-*/reviewer.log"):
         paths.extend(directory.glob(pattern))
 

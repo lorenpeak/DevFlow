@@ -12,7 +12,8 @@ class WorkflowStateMachine:
     _run_transitions = {
         RunStatus.PENDING: {RunStatus.PLANNING, RunStatus.CANCELED, RunStatus.FAILED},
         RunStatus.PLANNING: {RunStatus.RUNNING, RunStatus.FAILED, RunStatus.CANCELED},
-        RunStatus.RUNNING: {RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.CANCELED},
+        RunStatus.RUNNING: {RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.CANCELED, RunStatus.PAUSED},
+        RunStatus.PAUSED: set(),  # A continuation has its own job and immutable history.
         RunStatus.SUCCESS: set(),
         RunStatus.FAILED: set(),
         RunStatus.CANCELED: set(),
@@ -43,7 +44,7 @@ class WorkflowStateMachine:
         run.status = target.value
         if target in {RunStatus.PLANNING, RunStatus.RUNNING} and run.started_at is None:
             run.started_at = naive_utcnow()
-        if target in {RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.CANCELED}:
+        if target in {RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.CANCELED, RunStatus.PAUSED}:
             run.finished_at = naive_utcnow()
         if current_task_id is not None:
             run.current_task_id = current_task_id
@@ -122,5 +123,6 @@ class WorkflowStateMachine:
             changed.append(task)
         run.current_task_id = None
         self.transition_run(run, RunStatus.FAILED, error_message=message,
+                            completed_task_ids=[t.id for t in tasks if t.status == TaskStatus.PASSED],
                             failed_task_ids=[t.id for t in tasks if t.status == TaskStatus.FAILED])
         return changed

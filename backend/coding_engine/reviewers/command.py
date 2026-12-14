@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -8,6 +9,7 @@ import threading
 from pathlib import Path
 
 from coding_engine.utils.processes import stop_tree
+from coding_engine.utils.processes import verification_env
 from coding_engine.utils.redaction import redact_text
 
 from coding_engine.core.config import settings
@@ -45,6 +47,17 @@ class CommandReviewer(Reviewer):
                 findings=[{"kind": "basic_check", "status": ReviewStatus.PASSED.value}],
             )
 
+        return self._run_commands(task, context)
+
+    def recheck(self, task: CodingTask, context: ReviewContext) -> ReviewResult:
+        """Execute real commands only, independently of any previous CLI exit code."""
+        if not self.restricted or not task.verification_commands:
+            raise ValueError("独立复验需要至少一条允许的验收命令")
+        for command in task.verification_commands:
+            self._approved_args(command)
+        return self._run_commands(task, context)
+
+    def _run_commands(self, task: CodingTask, context: ReviewContext) -> ReviewResult:
         task_dir = self._task_dir(task, context)
         task_dir.mkdir(parents=True, exist_ok=True)
         log_path = task_dir / "verification.log"
@@ -69,7 +82,7 @@ class CommandReviewer(Reviewer):
                         self._approved_args(command) if self.restricted else command,
                         shell=not self.restricted,
                         cwd=context.path,
-                        env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                        env=verification_env() if self.restricted else {**os.environ, "PYTHONUNBUFFERED": "1"},
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
@@ -91,11 +104,17 @@ class CommandReviewer(Reviewer):
 
                 watchdog = threading.Timer(self.timeout_seconds, expire)
                 watchdog.start()
+                node_test = self.restricted and command.startswith("node --test")
+                passed_tests = None
                 try:
                     assert process.stdout is not None
                     with process.stdout:
                         for line in process.stdout:
                             output(line)
+                            if node_test:
+                                match = re.match(r"^(?:#|ℹ)\s+pass\s+(\d+)\s*$", line)
+                                if match:
+                                    passed_tests = int(match[1])
                     code = process.wait()
                 finally:
                     watchdog.cancel()
@@ -104,6 +123,10 @@ class CommandReviewer(Reviewer):
                 if timed_out.is_set():
                     findings.append(self._finding(index, "FAILED", None, timed_out=True))
                     return self._failed_result(index, f"timed out after {self.timeout_seconds:g}s", findings)
+                if code == 0 and passed_tests == 0:
+                    output("没有通过的测试，请检查测试发现规则和跳过标记。")
+                    findings.append(self._finding(index, "FAILED", code))
+                    return self._failed_result(index, "没有实际通过的测试", findings)
                 findings.append(self._finding(index, "PASSED" if code == 0 else "FAILED", code))
                 if code != 0:
                     return self._failed_result(index, f"exited with code {code}", findings)
@@ -119,12 +142,13 @@ class CommandReviewer(Reviewer):
         # Never pass model-proposed shell fragments to a shell via the web API.
         args = shlex.split(command)
         allowed = {"python -m pytest", "python3 -m pytest", "pytest",
-                   "npm test", "npm run test", "npm run build", "npm run lint",
+                   "npm test", "npm run test", "npm run build", "npm run lint", "npm run typecheck", "node --test",
                    "pnpm test", "pnpm run build", "cargo test", "go test ./..."}
         base = " ".join(args)
         if base.endswith(" -q") and "pytest" in base:
             base = base[:-3]
-        if base not in allowed or any(" " in arg for arg in args):
+        targeted = re.fullmatch(r"node --test tests/devflow-[0-9]{2}\.test\.mjs", base)
+        if (base not in allowed and not targeted) or any(" " in arg for arg in args):
             raise ValueError("验收命令不在允许列表中，请使用项目标准测试或构建命令")
         if os.name == "nt" and args[0] == "python3":
             args[0] = "python"

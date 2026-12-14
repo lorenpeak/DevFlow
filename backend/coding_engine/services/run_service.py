@@ -15,6 +15,7 @@ from coding_engine.db.session import create_session_factory
 from coding_engine.domain.enums import ReviewStatus, RunCommand, RunStatus, TaskStatus, UpdateMode
 from coding_engine.domain.state_machine import WorkflowStateMachine
 from coding_engine.executors.base import CodingExecutor
+from coding_engine.executors.cli import StreamingCliExecutor
 from coding_engine.executors.factory import ExecutorFactory
 from coding_engine.git.base import GitInspector
 from coding_engine.git.command import CommandGitInspector
@@ -23,6 +24,7 @@ from coding_engine.models.task import Task
 from coding_engine.repositories.run_repository import RunRepository
 from coding_engine.repositories.task_repository import TaskRepository
 from coding_engine.reviewers.base import Reviewer
+from coding_engine.reviewers.command import CommandReviewer
 from coding_engine.reviewers.factory import ReviewerFactory
 from coding_engine.schemas.run import AuditReport
 from coding_engine.schemas.git import GitCommitResult, GitSnapshot
@@ -36,7 +38,12 @@ from coding_engine.schemas.task import (
     RetryFeedback,
 )
 from coding_engine.planners.factory import PlannerFactory
+from coding_engine.schemas.plan import RecoveryPlan
 from coding_engine.schemas.progress import ProgressEvent
+from coding_engine.services.acceptance import project_prompt, with_project_tests
+from coding_engine.services.diagnostics import diagnose, explain_failure
+from coding_engine.services.preflight import inspect_environment
+from coding_engine.services.task_context import task_memory
 from coding_engine.services.planning_service import PlanningService
 from coding_engine.services.progress_service import ProgressService
 from coding_engine.services.report_service import ReportService
@@ -55,6 +62,7 @@ class RunService:
         planner: str | None = None,
         trace: dict | None = None,
         sources: dict | None = None,
+        recovery: RecoveryPlan | None = None,
         on_event: Callable[[ProgressEvent], None] | None = None,
         executor: CodingExecutor | None = None,
         reviewer: Reviewer | None = None,
@@ -68,8 +76,9 @@ class RunService:
         self.planner = planner or settings.default_planner
         self.trace = trace or {}
         self.sources = sources or {}
+        self.recovery = recovery
         self.on_event = on_event
-        self.planning_service = PlanningService(planner=PlannerFactory.create(self.planner))
+        self.planning_service = PlanningService(planner=PlannerFactory.create("simple" if recovery else self.planner))
         self.task_service = TaskService()
         self.report_service = ReportService()
         self.executor = executor
@@ -166,6 +175,8 @@ class RunService:
         with session_factory() as session:
             run = Run(
                 id=run_id,
+                parent_run_id=self.recovery.parent_run_id if self.recovery else None,
+                resume_action=self.recovery.action if self.recovery else None,
                 planner_type=self.planner,
                 **self.trace,
                 command=command,
@@ -261,20 +272,40 @@ class RunService:
         progress.emit("STRATEGY_LOADED", strategy)
         self.state_machine.transition_run(run, RunStatus.PLANNING)
         session.commit()
-        progress.emit("PLANNING_STARTED", self.planner)
-        plan = self.planning_service.create_plan(
-            run_id=run.id,
-            command=run.command,
-            path=str(target),
-            requirement=requirement,
-            update_mode=update_mode,
-            audit_report=audit_report,
-            strategy_name=strategy,
-            max_tasks=max_tasks,
-            project_memory=project_memory,
-        )
-        tmp_plan = self.planning_service.write_plan_tmp(plan, this_run_dir, self.trace)
+        metadata = dict(self.trace)
+        if self.recovery:
+            parent = self.recovery.plan
+            plan = parent.model_copy(update={
+                "run_id": run.id,
+                "tasks": [item.model_copy(update={"task_id": generate_uuid()}) for item in parent.tasks],
+            })
+            metadata["recovery"] = {**self.recovery.summary(), "source_task_ids": [t.task_id for t in parent.tasks]}
+            progress.emit("PLAN_RESTORED", f"沿用原计划，从第 {self.recovery.start_index} 项恢复",
+                          payload=self.recovery.summary())
+        else:
+            progress.emit("PLANNING_STARTED", self.planner)
+            plan = self.planning_service.create_plan(
+                run_id=run.id,
+                command=run.command,
+                path=str(target),
+                requirement=requirement,
+                update_mode=update_mode,
+                audit_report=audit_report,
+                strategy_name=strategy,
+                max_tasks=max_tasks,
+                project_memory=project_memory,
+            )
+        tmp_plan = self.planning_service.write_plan_tmp(plan, this_run_dir, metadata)
         tasks = self.task_service.tasks_from_plan(plan, executor_type=executor)
+        if self.recovery:
+            for task, source in zip(tasks, self.recovery.plan.tasks):
+                task.source_task_id = source.task_id
+                if task.order_index < self.recovery.start_index:
+                    task.status = TaskStatus.PASSED.value
+                    task.review_status = ReviewStatus.PASSED.value
+                    task.summary = task.review_summary = f"沿用 {self.recovery.parent_run_id[:8]} 的通过记录，未重复执行"
+                    task.review_findings = [{"kind": "inherited", "task_id": source.task_id}]
+            run.completed_task_ids = [t.id for t in tasks if t.status == TaskStatus.PASSED]
         run.plan_path = self._relative_path(this_run_dir / "plan.json", target)
         run.total_tasks = len(tasks)
         TaskRepository(session).add_all(tasks)
@@ -283,7 +314,8 @@ class RunService:
         progress.emit("PLAN_CREATED", f"tasks={len(tasks)}", payload={
             "tasks": len(tasks), "items": [
                 {"id": task.id, "order_index": task.order_index, "title": task.title,
-                 "status": task.status, "attempts": 0, "retries": 0}
+                 "status": task.status, "attempts": 0, "retries": 0, "review_summary": task.review_summary,
+                 "verification_commands": task.verification_commands, "source_task_id": task.source_task_id}
                 for task in tasks
             ],
         })
@@ -298,7 +330,11 @@ class RunService:
         self._emit_git_snapshot(progress, "GIT_POSTCHECK", git_after)
         final_tasks = TaskRepository(session).list_by_run(run.id)
         if run.failed_task_ids:
-            self.state_machine.transition_run(run, RunStatus.FAILED, error_message="存在未通过的任务")
+            cause = next((t for t in final_tasks if t.status == TaskStatus.FAILED), None)
+            reason = f"任务 {cause.order_index} 未通过。{cause.error_message}" if cause else "存在未通过的任务"
+            self.state_machine.transition_run(run, RunStatus.FAILED, error_message=reason)
+        elif run.resume_action == "recheck" and any(t.status == TaskStatus.PENDING for t in final_tasks):
+            self.state_machine.transition_run(run, RunStatus.PAUSED)
         else:
             if self.commit_on_success:
                 # Staging a dirty worktree would also capture changes that existed before this Run.
@@ -336,7 +372,10 @@ class RunService:
             raise
         session.commit()
         progress.emit("REPORT_CREATED", str(report_path))
-        progress.emit("RUN_FAILED" if run.failed_task_ids else "RUN_FINISHED", run.error_message or "success")
+        if run.status == RunStatus.PAUSED:
+            progress.emit("RUN_PAUSED", "复验通过，等待从下一项继续")
+        else:
+            progress.emit("RUN_FAILED" if run.failed_task_ids else "RUN_FINISHED", run.error_message or "success")
         return run
 
     def _execute_tasks(
@@ -349,13 +388,19 @@ class RunService:
         progress: ProgressService,
         project_memory: str,
     ) -> None:
-        coding_executor = self.executor or ExecutorFactory.create(run.executor_type)
+        coding_executor = self.executor
         reviewer = self.reviewer
         completed = list(run.completed_task_ids or [])
         failed = list(run.failed_task_ids or [])
         completed_context: list[CompletedTaskContext] = []
         skipping = False
         for task in tasks:
+            if task.status == TaskStatus.PASSED:
+                completed_context.append(CompletedTaskContext(
+                    task_id=task.id, title=task.title, summary=task.summary or "已通过", key_files=task.scope,
+                ))
+                progress.emit("TASK_INHERITED", task.review_summary or "已通过", task_id=task.id)
+                continue
             if skipping:
                 self.state_machine.transition_task(task, TaskStatus.SKIPPED)
                 session.commit()
@@ -375,6 +420,53 @@ class RunService:
             session.commit()
             progress.emit("TASK_STARTED", task.title, task_id=task.id)
             task_dir = this_run_dir / "tasks" / task.id
+            recheck = bool(self.recovery and self.recovery.recheck and task.order_index == self.recovery.start_index)
+            last = task.order_index == run.total_tasks
+            if self.trace:
+                coding_task = with_project_tests(coding_task, target, final=last, recheck=recheck)
+            if recheck:
+                self._recheck_task(session, run, task, coding_task, target, task_dir, progress)
+                if task.status == TaskStatus.FAILED:
+                    failed.append(task.id)
+                    skipping = True
+                else:
+                    completed.append(task.id)
+                    completed_context.append(CompletedTaskContext(
+                        task_id=task.id, title=task.title, summary=task.summary or "复验通过", key_files=task.scope,
+                    ))
+                run.completed_task_ids, run.failed_task_ids = list(completed), list(failed)
+                session.commit()
+                progress.emit("TASK_FINISHED", task.status, task_id=task.id)
+                if not skipping and run.resume_action == "recheck":
+                    break
+                continue
+
+            coding_executor = coding_executor or ExecutorFactory.create(run.executor_type)
+            if self.trace and isinstance(coding_executor, StreamingCliExecutor):
+                checks = inspect_environment(target, run.executor_type, coding_task.verification_commands,
+                                             probe_network=not completed_context)
+                self._record_preflight(task, task_dir, progress, checks)
+                if not checks["ready"]:
+                    reason = " ".join(c["message"] for c in checks["checks"] if c["status"] == "error")
+                    self.state_machine.transition_task(
+                        task, TaskStatus.FAILED, error_message=reason, review_status="FAILED",
+                        review_summary="预检未通过，未调用编码器。"+reason,
+                        review_findings=[{"kind": "preflight", **c} for c in checks["checks"] if c["status"] == "error"],
+                    )
+                    failed.append(task.id)
+                    run.failed_task_ids = list(failed)
+                    skipping = True
+                    session.commit()
+                    progress.emit("PREFLIGHT_FAILED", reason, task_id=task.id)
+                    progress.emit("TASK_FINISHED", task.status, task_id=task.id)
+                    continue
+            memory = task_memory(project_memory, coding_task, settings.task_context_max_chars)
+            if self.trace:
+                instructions = project_prompt(coding_task)
+                if instructions:
+                    coding_task = coding_task.model_copy(update={"description": coding_task.description + "\n" + instructions})
+                progress.emit("CONTEXT_SELECTED", f"已选取 {len(memory)} / {len(project_memory)} 字符",
+                              task_id=task.id, payload={"chars": len(memory), "total_chars": len(project_memory)})
             # Individual attempts keep separate logs and retry feedback.
             attempt_history: list[dict] = []
             retry_feedback: RetryFeedback | None = None
@@ -403,7 +495,7 @@ class RunService:
                     retry_feedback=retry_feedback,
                     progress=progress,
                     completed_tasks=completed_context,
-                    project_memory=project_memory,
+                    project_memory=memory,
                 )
                 executor_log = self._ensure_executor_log(result, attempt_dir)
                 result.log_path = str(executor_log)
@@ -418,15 +510,16 @@ class RunService:
                     task_id=task.id,
                     payload={"attempt": attempt, "exit_code": result.exit_code},
                 )
+                review_task = (with_project_tests(coding_task, target, final=last) if self.trace else coding_task)
                 progress.emit(
                     "REVIEW_STARTED",
                     task.title,
                     task_id=task.id,
-                    payload={"attempt": attempt},
+                    payload={"attempt": attempt, "commands": review_task.verification_commands if result.success else []},
                 )
                 review = self._review_attempt(
                     reviewer,
-                    coding_task,
+                    review_task,
                     result,
                     run_id=run.id,
                     target=target,
@@ -435,8 +528,13 @@ class RunService:
                                                          payload={"attempt": attempt}),
                 )
                 passed = review.status == ReviewStatus.PASSED.value
+                finding = explain_failure(result, review, self._read_log_excerpt(attempt_dir / "verification.log", 4000),
+                                          run.executor_type)
+                if finding:
+                    progress.emit("FAILURE_DIAGNOSED", finding["message"], task_id=task.id, payload=finding)
+                retry = attempt < self.max_task_attempts and (not finding or finding["retryable"])
                 failure_summary = "" if passed else self._failure_summary(result, review)
-                outcome = "PASSED" if passed else "RETRYING" if attempt < self.max_task_attempts else "FAILED"
+                outcome = "PASSED" if passed else "RETRYING" if retry else "FAILED"
                 attempt_history.append(
                     self._attempt_record(
                         attempt=attempt,
@@ -448,6 +546,7 @@ class RunService:
                         target=target,
                     )
                 )
+                attempt_history[-1]["commands"] = review_task.verification_commands if result.success else []
                 self._write_attempt_history(task_dir, attempt_history)
                 self.state_machine.update_task_review(
                     task, review_status=review.status, review_summary=review.summary,
@@ -484,7 +583,7 @@ class RunService:
                         "failure_kind": self._failure_kind(result, review),
                     },
                 )
-                if attempt < self.max_task_attempts:
+                if retry:
                     retry_feedback = self._build_retry_feedback(
                         result,
                         review,
@@ -513,8 +612,8 @@ class RunService:
                 skipping = True
                 break
 
-            completed.append(task.id)
             if task.status == TaskStatus.PASSED.value:
+                completed.append(task.id)
                 completed_context.append(
                     CompletedTaskContext(
                         task_id=task.id,
@@ -527,6 +626,65 @@ class RunService:
             run.failed_task_ids = list(failed)
             session.commit()
             progress.emit("TASK_FINISHED", task.status, task_id=task.id)
+
+    @staticmethod
+    def _record_preflight(task: Task, task_dir: Path, progress: ProgressService, result: dict) -> None:
+        task_dir.mkdir(parents=True, exist_ok=True)
+        (task_dir / "preflight.json").write_text(
+            json.dumps(redact_data(result), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        progress.emit("PREFLIGHT_FINISHED", " · ".join(c["message"] for c in result["checks"]),
+                      task_id=task.id, payload=result)
+
+    def _recheck_task(
+        self, session: Session, run: Run, task: Task, coding_task: CodingTask, target: Path,
+        task_dir: Path, progress: ProgressService,
+    ) -> None:
+        """One command-only attempt. It cannot fall through to a model retry."""
+        commands = coding_task.verification_commands
+        checks = inspect_environment(target, None, commands)
+        self._record_preflight(task, task_dir, progress, checks)
+        attempt_dir = task_dir / "attempt-1"
+        attempt_dir.mkdir()
+        task.attempts = 1
+        task.summary = "独立复验，未调用编码器"
+        self.state_machine.transition_task(task, TaskStatus.REVIEWING)
+        session.commit()
+        progress.emit("TASK_ATTEMPT_STARTED", task.summary, task_id=task.id,
+                      payload={"attempt": 1, "max_attempts": 1, "kind": "recheck"})
+        progress.emit("REVIEW_STARTED", "复验现有代码", task_id=task.id,
+                      payload={"attempt": 1, "commands": commands, "kind": "recheck"})
+        context = ReviewContext(
+            run_id=run.id, path=str(target), task_dir=str(attempt_dir),
+            on_output=lambda line: progress.emit("VERIFICATION_OUTPUT", line, task_id=task.id,
+                                                 payload={"attempt": 1, "kind": "recheck"}),
+        )
+        review = CommandReviewer(restricted=True).recheck(coding_task, context)
+        passed = review.status == ReviewStatus.PASSED
+        if not passed:
+            finding = diagnose(self._read_log_excerpt(attempt_dir / "verification.log", 4000),
+                               "verification", run.executor_type, review.findings[-1].get("exit_code"))
+            if finding:
+                review.findings.append(finding)
+                review.summary = finding["message"]
+                progress.emit("FAILURE_DIAGNOSED", review.summary, task_id=task.id, payload=finding)
+        review.summary = ("独立复验通过。" if passed else "独立复验失败。") + review.summary
+        self._write_attempt_history(task_dir, [{
+            "kind": "recheck", "attempt": 1, "max_attempts": 1, "commands": commands,
+            "outcome": review.status, "executor_success": None, "executor_exit_code": None,
+            "review_status": review.status, "review_summary": review.summary,
+            "review_findings": review.findings, "source_task_id": task.source_task_id,
+        }])
+        self.state_machine.transition_task(
+            task, TaskStatus.PASSED if passed else TaskStatus.FAILED, review_status=review.status,
+            review_summary=review.summary, review_findings=review.findings,
+            error_message=None if passed else review.summary,
+        )
+        session.commit()
+        progress.emit("REVIEW_FINISHED", review.status, task_id=task.id,
+                      payload={"attempt": 1, "summary": review.summary, "findings": review.findings})
+        progress.emit("TASK_ATTEMPT_PASSED" if passed else "TASK_ATTEMPT_FAILED", review.summary,
+                      task_id=task.id, payload={"attempt": 1, "max_attempts": 1, "kind": "recheck"})
 
     def _execute_attempt(
         self,
@@ -554,6 +712,7 @@ class RunService:
                     retry_feedback=retry_feedback,
                     completed_tasks=completed_tasks,
                     project_memory=project_memory,
+                    isolate_environment=bool(self.trace),
                 ),
                 on_output=lambda line, task_id=task.task_id: progress.emit(
                     "EXECUTOR_OUTPUT",
@@ -564,7 +723,7 @@ class RunService:
             )
         except Exception as exc:
             log_path = attempt_dir / "executor.log"
-            log_path.write_text(f"Executor exception:\n{exc}\n", encoding="utf-8")
+            log_path.write_text(redact_text(f"Executor exception:\n{exc}\n"), encoding="utf-8")
             return ExecutionResult(
                 success=False,
                 summary="Executor raised an exception",
@@ -630,7 +789,7 @@ class RunService:
 
         log_path.parent.mkdir(parents=True, exist_ok=True)
         log_path.write_text(
-            "\n".join(
+            redact_text("\n".join(
                 [
                     f"summary: {result.summary}",
                     f"exit_code: {result.exit_code}",
@@ -641,7 +800,7 @@ class RunService:
                     "error:",
                     result.error_message or "",
                 ]
-            ),
+            )),
             encoding="utf-8",
         )
         return log_path
@@ -806,7 +965,7 @@ class RunService:
         except (OSError, ValueError) as exc:
             raise ProjectValidationError(f"strategy validation failed: {exc}") from exc
 
-        if self.executor is None:
+        if self.executor is None and not self.recovery:
             try:
                 ExecutorFactory.create(executor)
             except ValidationError as exc:

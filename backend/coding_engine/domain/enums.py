@@ -7,6 +7,7 @@ class RunStatus(StrEnum):
     PENDING = "PENDING"
     PLANNING = "PLANNING"
     RUNNING = "RUNNING"
+    PAUSED = "PAUSED"
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
     CANCELED = "CANCELED"

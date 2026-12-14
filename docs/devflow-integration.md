@@ -41,6 +41,8 @@ FastAPI 按请求选择引擎实例、Planner 和 Executor。Typer 仍可用于�
 | 方法与路径 | 返回或行为 |
 | --- | --- |
 | `POST /api/sessions/{session_id}/coding-runs` | 校验版本、路径、并发后返回 202 和 `{job_id, run_id, status}`。 |
+| `POST /api/sessions/{session_id}/coding-runs/preflight` | 使用与启动相同的表单检查本机工具和依赖，返回 `ready` 与 `checks`，不会创建任务。 |
+| `POST /api/coding-runs/{run_id}/resume` | 返回 202 和子 Run、父 Run 的 ID。服务端沿用原计划、版本、路径和执行器。 |
 | `GET /api/sessions/{session_id}/coding-runs` | `readiness` 含可启动状态、原因、三个版本及 `source_revision`。`runs` 按时间倒序列出配置、版本与执行状态。 |
 | `GET /api/coding-runs/{run_id}` | Run 状态、所有 Task 与尝试次数、最近一次验证摘要、Git 快照、最近事件、当前游标与报告就绪状态。 |
 | `GET /api/coding-runs/{run_id}/stream` | `text/event-stream`，首帧为 `snapshot`，增量为 `progress`，终态由带完整 Run 的 `done` 和 `[DONE]` 结束。 |
@@ -62,6 +64,30 @@ FastAPI 按请求选择引擎实例、Planner 和 Executor。Typer 仍可用于�
 
 `mode` 支持 `create` 和 `update`，后者按当前冻结需求更新已有项目。`planner` 支持 `simple` 和 `llm`。`executor` 支持 `codex` 和 `claude`。任务上限范围为 1–8，单任务尝试上限为 1–4。未知资源返回 404，过期、版本变更或活跃运行冲突返回 409，无效配置返回 422。
 
+### 复验和继续执行
+
+在工作台选择项目最近一次失败记录。若已有代码可能可用，点击“仅复验任务 1”。确认命令输出后点击“从任务 2 继续”。也可以直接使用“复验通过后从任务 2 继续”。复验命令使用本机权限，会执行项目脚本，可能产生构建产物，请仅在可信项目中使用。
+
+向恢复接口提交以下三项。`task_id` 是当前 Run 首个未通过任务的 ID，`expected_revision` 来自该 Run 的 `source_revision`。
+
+| `action` | 适用状态 | 行为 |
+| --- | --- | --- |
+| `recheck` | 失败任务有可复验命令 | 只执行一次受限命令验收，不调用 Planner 或 Executor。通过后有剩余任务时子 Run 为 `PAUSED`，对应 Job 已结束。全部通过时为 `SUCCESS`。 |
+| `recheck_and_resume` | 同上 | 复验通过后从下一项继续。复验失败即停止，后续任务跳过。 |
+| `continue` | `PAUSED` | 从下一项开始。若暂停期间项目源码有变化或无法核对，将先重验刚通过的一项。 |
+| `retry` | `FAILED` | 用原执行器重新处理首个未通过任务，适合需要修复代码或外部条件已恢复的情况。 |
+
+每次操作生成独立 Run，按更新模式增量写入原目录。原 Run、任务状态、物料与失败记录会保留。沿用的任务有 `source_task_id`，本次尝试次数为 0。`verification_logs[].inherited` 指向实际通过的 Run 和验证日志。
+
+服务端核对当前文档、来源快照、计划摘要、任务顺序和首个未通过任务，拒绝错版本、跳过失败项、重复提交和并行写入相同目录。客户端无法在恢复请求中追加命令或换路径。项目物料不完整时请先恢复原始文件。若需求版本有变化，请确认新版本并选择 update 新建计划。
+
+### 诊断和验收
+
+- 环境预检只读取本机配置和依赖，不运行安装脚本。依赖未就绪时可能探测 npm 公共源的 TCP 连通性，结果仅代表后端进程。通过预检不保证 CLI 已登录、模型尚有额度或执行器沙箱可以联网。
+- 执行器非零退出时保留退出码和日志，标明未执行验收命令。额度、登录、权限、工具或依赖缺失等问题会停止自动重试。普通代码和断言失败仍受单任务尝试次数限制。
+- 规则规划对新的创建任务均衡分配功能，保留骨架和最终验收。旧计划恢复时保持原顺序。使用 npm 构建的功能任务优先追加项目测试脚本。无测试脚本时要求执行器提供 `tests/devflow-NN.test.mjs`，通过 `node --test` 运行真实逻辑的测试，外部接口使用模拟响应。实际命令和执行结果保存在各次尝试与验证日志中。
+- 版本化交付包保留完整的 `input.md` 和 `memory.md`。`TASK_CONTEXT_MAX_CHARS` 默认 10000，控制注入单个任务的摘录长度。`CODEX_REASONING_EFFORT` 可选，留空时沿用本机 CLI 配置。
+
 ### 快照与重连
 
 服务端先在 Job 总线上订阅，再读取持久化事件游标与 Run/Task 快照。计划和状态变更事件在相关数据库提交后发布，前端按事件序号去重。订阅者消费较慢、内存队列溢出时，服务端从 JSONL 补回缺失的增量。闲置期间发送 SSE 心跳。
@@ -69,6 +95,9 @@ FastAPI 按请求选择引擎实例、Planner 和 Executor。Typer 仍可用于�
 每次新连接都包含最新快照，无需客户端提供旧游标。快照带全部任务和最近 300 条事件，完整事件保存在 JSONL。前端在连接异常或提前结束时读取详情并退避重连，切换 Run 或离开阶段时关闭原连接。最终报告包含各次验收记录。
 
 ## 测试位置
+
+- [复验与续跑测试](../backend/tests/test_coding_resume.py)覆盖失败、跳过、仅验收、自动续跑、快照重连、物料完整性和旧计划兼容。
+- [诊断与质量测试](../backend/tests/test_coding_quality.py)覆盖工具和网络故障分类、预检、上下文选取、任务分组和 Node 验收。
 
 - [Web 集成测试](../backend/tests/test_coding_runs.py)覆盖五个 API、冻结输入、验收失败后的修复、重试耗尽、跳过、并发冲突和 SSE。
 - [重启与迁移测试](../backend/tests/test_coding_recovery.py)覆盖中断状态持久化、已完成事务回写、等待执行的 Job 和旧版项目数据库。

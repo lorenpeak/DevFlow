@@ -159,6 +159,19 @@ def validate_target(path: str, mode: str) -> Path:
         raise HTTPException(422, "无法访问项目路径") from exc
 
 
+def check_available(conn: sqlite3.Connection, session_id: str, target: Path) -> None:
+    active = conn.execute("""
+        SELECT session_id, artifact, payload_json FROM generation_jobs
+        WHERE status IN ('pending', 'running') AND (session_id = ? OR artifact = 'coding')
+    """, (session_id,))
+    for row in active:
+        if row["session_id"] == session_id:
+            raise HTTPException(409, "该方案已有任务正在执行，请等待完成")
+        other = Path(json.loads(row["payload_json"])["path"])
+        if other.is_relative_to(target) or target.is_relative_to(other):
+            raise HTTPException(409, "该项目目录已有编码任务正在执行")
+
+
 def reserve_job(session_id: str, request: CodingRequest) -> str:
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
@@ -171,16 +184,7 @@ def reserve_job(session_id: str, request: CodingRequest) -> str:
                                          or settings.openai_api_key.startswith("your_")):
             raise HTTPException(422, "LLM 规划需要配置 OPENAI_API_KEY")
         target = validate_target(request.path, request.mode)
-        active = conn.execute("""
-            SELECT session_id, artifact, payload_json FROM generation_jobs
-            WHERE status IN ('pending', 'running') AND (session_id = ? OR artifact = 'coding')
-        """, (session_id,))
-        for row in active:
-            if row["session_id"] == session_id:
-                raise HTTPException(409, "该方案已有任务正在执行，请等待完成")
-            other = Path(json.loads(row["payload_json"])["path"])
-            if other.is_relative_to(target) or target.is_relative_to(other):
-                raise HTTPException(409, "该项目目录已有编码任务正在执行")
+        check_available(conn, session_id, target)
         payload = {**request.model_dump(exclude={"expected_revision"}), "path": str(target), **frozen}
         job_id = insert_job(conn, session_id, "coding", payload)
         conn.commit()

@@ -6,7 +6,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.config import settings
-from services.coding_inputs import CodingRequest, reserve_job
+from coding_engine.services.preflight import inspect_environment
+from services.coding_inputs import CodingRequest, reserve_job, validate_target
+from services.coding_resume import ResumeRequest, reserve_resume
 from services.coding_runs import TERMINAL, coding_job, directory_for, journal, list_runs, report, snapshot
 from services.job_bus import subscribe, unsubscribe
 from services.job_runner import schedule_job
@@ -34,6 +36,28 @@ async def start_run(session_id: str, request: CodingRequest):
 @router.get("/sessions/{session_id}/coding-runs")
 def history(session_id: str):
     return list_runs(session_id)
+
+
+@router.post("/sessions/{session_id}/coding-runs/preflight")
+def preflight(session_id: str, request: CodingRequest):
+    from db.database import get_connection
+    from services.coding_inputs import resolve_documents
+
+    target = validate_target(request.path, request.mode)
+    with get_connection() as conn:
+        state, docs = resolve_documents(conn, session_id)
+    if not state["ready"] or request.expected_revision and request.expected_revision != state["source_revision"]:
+        raise HTTPException(409, "请核对当前文档版本后再预检")
+    from coding_engine.planners.simple import SimplePlanner
+    commands = ["npm run build"] if SimplePlanner.uses_npm(docs["requirement"]) else []
+    return inspect_environment(target, request.executor, commands, probe_network=True)
+
+
+@router.post("/coding-runs/{run_id}/resume", status_code=202)
+async def resume_run(run_id: str, request: ResumeRequest):
+    job_id = await asyncio.to_thread(reserve_resume, run_id, request)
+    schedule_job(job_id, "coding")
+    return {"job_id": job_id, "run_id": job_id, "parent_run_id": run_id, "status": "PENDING"}
 
 
 @router.get("/coding-runs/{run_id}")

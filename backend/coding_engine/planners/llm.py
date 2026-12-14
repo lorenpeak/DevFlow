@@ -218,6 +218,7 @@ class LLMPlanner(Planner):
 - 每个任务必须包含 title、description、scope、acceptance_criteria、verification_commands。
 - scope 是预计修改范围，例如 ["app", "tests", "README.md"]。
 - acceptance_criteria 是可验收结果，不少于 2 条。
+- 每个功能需要覆盖成功与失败路径的业务测试，外部付费接口使用本地模拟。不要只靠构建命令验收业务。独立安排接口、额度和限流的验收，避免把大量功能堆在最后一个任务。
 - verification_commands 使用标准命令，如 python -m pytest、npm run build、npm test、cargo test 或 go test ./...。不可使用 shell 拼接，不确定时返回 []。
 - 不要生成 task_id 和 order_index，这些由系统分配。
 

@@ -16,6 +16,8 @@ class ReportService:
             "# DevFlow · 编码验收报告",
             "",
             f"- Run ID: {run.id}",
+            f"- 原 Run {run.parent_run_id} · 恢复操作 {run.resume_action}" if run.parent_run_id else "",
+            "- 独立复验通过，后续任务尚未执行。可从工作台继续。" if run.status == "PAUSED" else "",
             f"- Status: {run.status}",
             f"- Session: {run.session_id or 'CLI'}",
             f"- PRD v{run.prd_version} · API v{run.api_doc_version} · Prompts v{run.prompts_version}" if run.session_id else "",
@@ -44,6 +46,7 @@ class ReportService:
                     f"### {task.order_index}. {redact_text(task.title)}",
                     "",
                     f"- Task ID: {task.id}",
+                    f"- 来源任务 {task.source_task_id}" if task.source_task_id else "",
                     f"- Status: {task.status}",
                     f"- Review: {task.review_status or ''}",
                     f"- Review Summary: {self._summary(task.review_summary)}",
@@ -56,6 +59,10 @@ class ReportService:
                 max_attempts = attempts[-1].get("max_attempts", len(attempts))
                 lines.append(f"- Attempts: {len(attempts)} / {max_attempts}")
                 for attempt in attempts:
+                    if attempt.get("kind") == "recheck":
+                        commands = "、".join(attempt["commands"])
+                        lines.append(f"- 独立复验（未调用执行器） {attempt['outcome']} · {commands}")
+                        continue
                     lines.append(
                         "- Attempt "
                         f"{attempt.get('attempt')}: {attempt.get('outcome')}; "
@@ -63,6 +70,8 @@ class ReportService:
                         f"review={attempt.get('review_status')}; "
                         f"reason={self._summary(attempt.get('failure_summary') or attempt.get('review_summary', ''))}"
                     )
+                    if "commands" in attempt:
+                        lines.append("- 验收命令 " + ("、".join(attempt["commands"]) or "未运行"))
             lines.append("")
         report_path = run_dir / "report.md"
         tmp = report_path.with_suffix(".md.tmp")

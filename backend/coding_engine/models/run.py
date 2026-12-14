@@ -21,6 +21,8 @@ class Run(Base):
     prompts_version: Mapped[int | None] = mapped_column(Integer)
     planner_type: Mapped[str | None] = mapped_column(String)
     source_revision: Mapped[str | None] = mapped_column(String)
+    parent_run_id: Mapped[str | None] = mapped_column(String)
+    resume_action: Mapped[str | None] = mapped_column(String)
     command: Mapped[str] = mapped_column(String, nullable=False)
     update_mode: Mapped[str | None] = mapped_column(String, nullable=True)
     path: Mapped[str] = mapped_column(String, nullable=False)

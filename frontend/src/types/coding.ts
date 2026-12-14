@@ -14,9 +14,17 @@ export type Source = {
   prompts_version: number;
   source_revision: string;
 };
-export type RunStatus = 'PENDING' | 'PLANNING' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'CANCELED';
+export type RunStatus = 'PENDING' | 'PLANNING' | 'RUNNING' | 'PAUSED' | 'SUCCESS' | 'FAILED' | 'CANCELED';
+export type ResumeAction = 'recheck' | 'recheck_and_resume' | 'retry' | 'continue';
+export type Preflight = {
+  ready: boolean;
+  checks: { code: string; status: 'ok' | 'warning' | 'error'; message: string }[];
+};
 export type RunInfo = CodingConfig & Source & {
   id: string;
+  parent_run_id?: string;
+  resume_action?: ResumeAction;
+  start_index?: number;
   created_at: string;
   status: RunStatus;
   job_status: 'pending' | 'running' | 'completed' | 'failed';
@@ -25,6 +33,10 @@ export type RunInfo = CodingConfig & Source & {
 export type History = { runs: RunInfo[]; readiness: Source & { ready: boolean; issues: string[] } };
 export type CodingTask = {
   id: string;
+  source_task_id?: string;
+  verification_commands?: string[];
+  preflight?: Preflight;
+  diagnostic?: { code: string; message: string; stage: string; retryable: boolean };
   order_index: number;
   title: string;
   status: 'PENDING' | 'RUNNING' | 'REVIEWING' | 'PASSED' | 'FAILED' | 'SKIPPED';
@@ -48,7 +60,8 @@ export type Progress = {
   created_at: string;
   task_id?: string;
   message: string;
-  payload: { attempt?: number; items?: CodingTask[]; summary?: string };
+  payload: { attempt?: number; items?: CodingTask[]; summary?: string; kind?: string; commands?: string[];
+    ready?: boolean; checks?: Preflight['checks']; start_index?: number };
 };
 export type CodingRun = RunInfo & {
   tasks: CodingTask[];
@@ -67,7 +80,13 @@ export type CodingReport = {
     task_id: string;
     title: string;
     status: CodingTask['status'];
-    attempts: { attempt: number; content: string }[];
+    attempts: {
+      attempt: number; content: string; kind: string; executor_success?: boolean | null;
+      executor_exit_code?: number | null; diagnostic?: CodingTask['diagnostic'] | null;
+    }[];
+    inherited?: { run_id: string; task_id: string; kind: string; content: string } | null;
+    preflight?: Preflight;
+    source_task_id?: string;
   }[];
 };
 

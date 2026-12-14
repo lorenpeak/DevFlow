@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   consumeSkipNextSessionLoad,
@@ -28,7 +28,6 @@ import SummaryDiffPanel from './components/SummaryDiffPanel';
 import StreamErrorBanner from './components/StreamErrorBanner';
 import FormEntryStage from './components/v2/FormEntryStage';
 import ClarificationStage from './components/v2/ClarificationStage';
-import CodingStage from './components/v2/CodingStage';
 import V2AppHeader from './components/v2/V2AppHeader';
 import SessionLoadErrorPage, { SessionLoadingPage } from './components/v2/SessionLoadErrorPage';
 import { getTemplateById } from './components/structured-form/formTemplates';
@@ -54,6 +53,8 @@ import { useGenerationObservability } from './hooks/useGenerationObservability';
 import { useGenerationJob } from './hooks/useGenerationJob';
 import { getErrorMessage } from './utils/streamErrors';
 import type { DocType, DocAction, Message, PrdGenerationStage, PrdReviewResult } from './types';
+
+const CodingStage = lazy(() => import('./components/v2/CodingStage'));
 
 type SessionLoadState = 'idle' | 'loading' | 'ready' | 'not_found' | 'error';
 
@@ -954,7 +955,9 @@ export default function AppV2() {
         )}
 
         {viewState === 'coding' && sessionId && (
-          <CodingStage key={sessionId} sessionId={sessionId} onBack={() => setViewState('review-prompts')} />
+          <Suspense fallback={<p role="status" className="p-6 text-sm text-slate-500">正在加载编码工作台…</p>}>
+            <CodingStage key={sessionId} sessionId={sessionId} onBack={() => setViewState('review-prompts')} />
+          </Suspense>
         )}
 
         {isDocumentStage(viewState) && (

@@ -441,19 +441,36 @@ async def run_coding_job(job_id: str) -> None:
     from coding_engine.core.config import settings as engine_settings
     from coding_engine.core.paths import run_dir
     from coding_engine.reviewers.command import CommandReviewer
-    from coding_engine.services.project_context import seal_artifacts
+    from coding_engine.schemas.plan import RecoveryPlan
+    from coding_engine.services.project_context import seal_artifacts, workspace_digest
     from coding_engine.services.run_service import RunService
     from coding_engine.utils.redaction import redact_text
     from services.coding_inputs import validate_target
 
     loop = asyncio.get_running_loop()
 
+    proof = {}
+
     def execute():
         payload = json.loads(get_job(job_id)["payload_json"])
         update_job(job_id, status="running", phase="planning")
-        validate_target(payload["path"], payload["mode"])
+        target = validate_target(payload["path"], payload["mode"])
+        if target != Path(payload["path"]):
+            raise ValueError("项目路径已变化，已停止执行")
+        recovery = RecoveryPlan.model_validate(payload["recovery"]) if payload.get("recovery") else None
+        if recovery and recovery.action == "continue" and (
+            not recovery.workspace_digest or recovery.workspace_digest != workspace_digest(target)
+        ):
+            # Local edits after a standalone check invalidate its result. Recheck
+            # that step again without ever running the previous coding task.
+            recovery = recovery.model_copy(update={"start_index": recovery.start_index - 1,
+                                                   "action": "recheck_and_resume"})
 
         def relay(event):
+            if event.event_type == "PLAN_CREATED":
+                plan = run_dir(target, job_id) / "plan.json"
+                proof["plan_sha256"] = sha256(plan.read_bytes()).hexdigest()
+                update_job(job_id, result_json=json.dumps(proof))
             if event.event_type == "RUN_STARTED":
                 update_job(job_id, phase="executing")
             data = {"type": "progress", **event.model_dump(mode="json")}
@@ -462,8 +479,9 @@ async def run_coding_job(job_id: str) -> None:
 
         service = RunService(
             run_id=job_id, on_event=relay, trace=payload["trace"], sources=payload["sources"],
+            recovery=recovery,
             planner=payload["planner"], max_task_attempts=payload["max_attempts"],
-            reviewer=CommandReviewer(restricted=engine_settings.coding_review_mode == "standard"),
+            reviewer=CommandReviewer(restricted=bool(recovery) or engine_settings.coding_review_mode == "standard"),
             commit_on_success=False,
         )
         args = {k: payload[k] for k in ("path", "requirement", "strategy", "max_tasks", "executor")}
@@ -472,18 +490,24 @@ async def run_coding_job(job_id: str) -> None:
         else:
             run = service.update(**args, output="silent", update_mode="requirement", audit_report_path=None)
         seal_artifacts(run_dir(Path(payload["path"]), job_id), payload["trace"])
+        proof["passed_count"] = len(run.completed_task_ids)
+        if run.status == "PAUSED":
+            proof["workspace_digest"] = workspace_digest(target)
         return run
 
+    paused = False
     try:
         run = await asyncio.to_thread(execute)
-        error = None if run.status == "SUCCESS" else run.error_message or "编码任务未通过"
+        paused = run.status == "PAUSED"
+        error = None if run.status == "SUCCESS" or paused else run.error_message or "编码任务未通过"
     except Exception as exc:
         logger.exception("Coding job failed: %s", job_id)
         error = redact_text(exc) or "编码任务异常中断"
 
     event = {"type": "error" if error else "done", "run_id": job_id, "message": error}
     await asyncio.to_thread(update_job, job_id, status="failed" if error else "completed",
-                            phase="done", error=error, result_json=json.dumps(event, ensure_ascii=False))
+                            phase="paused" if paused else "done", error=error,
+                            result_json=json.dumps({**event, **proof}, ensure_ascii=False))
     await publish(job_id, event)
 
 

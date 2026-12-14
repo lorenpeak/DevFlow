@@ -16,6 +16,7 @@ class Task(Base):
     __table_args__ = (UniqueConstraint("run_id", "order_index", name="uq_tasks_run_order"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
+    source_task_id: Mapped[str | None] = mapped_column(String)
     run_id: Mapped[str] = mapped_column(String, ForeignKey("runs.id"), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String, nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)

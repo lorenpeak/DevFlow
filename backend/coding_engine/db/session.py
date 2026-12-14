@@ -20,8 +20,9 @@ def _open_database(target_path: Path):
         Base.metadata.create_all(conn)
         for table, additions in {
             "runs": {"session_id": "TEXT", "prd_version": "INTEGER", "api_doc_version": "INTEGER",
-                     "prompts_version": "INTEGER", "planner_type": "TEXT", "source_revision": "TEXT"},
-            "tasks": {"attempts": "INTEGER NOT NULL DEFAULT 0"},
+                     "prompts_version": "INTEGER", "planner_type": "TEXT", "source_revision": "TEXT",
+                     "parent_run_id": "TEXT", "resume_action": "TEXT"},
+            "tasks": {"attempts": "INTEGER NOT NULL DEFAULT 0", "source_task_id": "TEXT"},
         }.items():
             columns = {c["name"] for c in inspect(conn).get_columns(table)}
             for name, definition in additions.items():

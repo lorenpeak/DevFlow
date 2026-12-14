@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from coding_engine.core.limits import HARD_MAX_TASKS
@@ -20,6 +21,7 @@ class Settings(BaseSettings):
     hard_max_tasks: int = HARD_MAX_TASKS
     max_task_attempts: int = 2
     retry_feedback_max_chars: int = 10000
+    task_context_max_chars: int = Field(default=10000, ge=1024, le=100000)
     llm_provider: str = "openai"
     openai_api_key: str | None = None
     openai_base_url: str | None = None
@@ -27,6 +29,7 @@ class Settings(BaseSettings):
     openai_timeout_seconds: float = 60.0
     planner_temperature: float = 0.1
     codex_command: str = "codex"
+    codex_reasoning_effort: Literal["low", "medium", "high", "xhigh"] | None = None
     claude_command: str = "claude"
     claude_permission_mode: str = "acceptEdits"
     executor_timeout_seconds: float = 3600.0

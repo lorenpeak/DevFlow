@@ -4,10 +4,12 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import stat
 
 from fastapi import HTTPException
 
 from coding_engine.core.paths import run_dir
+from coding_engine.services.diagnostics import diagnose
 from coding_engine.utils.redaction import redact_data, redact_text
 from db.database import get_connection
 from services.coding_inputs import resolve_documents
@@ -30,8 +32,13 @@ def coding_job(run_id: str) -> dict:
 def _summary(row) -> dict:
     payload = json.loads(row["payload_json"])
     status = {"pending": "PENDING", "running": "RUNNING", "failed": "FAILED", "completed": "SUCCESS"}
+    if row["phase"] == "paused":
+        status["completed"] = "PAUSED"
+    recovery = payload.get("recovery") or {}
     return {
         "id": row["id"], "job_id": row["id"], **payload["trace"],
+        "parent_run_id": recovery.get("parent_run_id"), "resume_action": recovery.get("action"),
+        "start_index": recovery.get("start_index"),
         "status": "PLANNING" if row["status"] == "running" and row["phase"] == "planning" else status[row["status"]],
         "job_status": row["status"], "error_message": row["error"], "created_at": row["created_at"],
         **{k: payload[k] for k in ("path", "mode", "planner", "strategy", "executor", "max_tasks", "max_attempts")},
@@ -44,16 +51,44 @@ def list_runs(session_id: str) -> dict:
         readiness, _ = resolve_documents(conn, session_id)
         rows = conn.execute("""
             SELECT id, status, phase, created_at, error, payload_json FROM generation_jobs
-            WHERE session_id=? AND artifact='coding' ORDER BY created_at DESC
+            WHERE session_id=? AND artifact='coding' ORDER BY created_at DESC, rowid DESC
         """, (session_id,))
         return {"readiness": readiness, "runs": [_summary(row) for row in rows]}
 
 
 def _inside(directory: Path, *parts: str) -> Path:
-    # The target is writable by the executor. Never follow a redirected log or DB.
-    item = directory.joinpath(*parts)
-    if not item.resolve().is_relative_to(directory) or item.resolve() != item:
-        raise HTTPException(409, "项目物料路径已变化，请检查目录和链接")
+    # Never follow redirected logs or databases. On Windows realpath on a
+    # nonexistent leaf can return a transient alias while its parent is created.
+    # Check each existing component with lstat, rejecting junctions as well.
+    def conflict():
+        return HTTPException(409, "项目物料路径已变化，请检查目录和链接")
+
+    item = directory
+    for part in parts:
+        if not part or part in (".", "..") or Path(part).name != part or ":" in part:
+            raise conflict()
+        item /= part
+    current = item
+    while True:
+        try:
+            info = current.lstat()
+        except FileNotFoundError:
+            if current == current.parent:
+                raise conflict()
+            current = current.parent
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise conflict()
+        try:
+            resolved = current.resolve(strict=True)
+        except FileNotFoundError:
+            if current == current.parent:
+                raise conflict()
+            current = current.parent
+            continue
+        if resolved != current:
+            raise conflict()
+        break
     return item
 
 
@@ -67,15 +102,18 @@ def _read(directory: Path, *parts: str, tail: int = 0) -> str:
         return redact_text(stream.read().decode("utf8", errors="replace"))
 
 
+def _read_object(directory: Path, *parts: str) -> dict:
+    """Redact structured data after parsing, so quoting stays valid."""
+    path = _inside(directory, *parts)
+    try:
+        data = json.loads(path.read_text(encoding="utf8"))
+        return redact_data(data) if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _git(directory: Path) -> dict:
-    result = {}
-    for key in ("before", "after", "commit"):
-        path = _inside(directory, f"git_{key}.json")
-        try:
-            result[key] = redact_data(json.loads(path.read_text(encoding="utf8"))) if path.is_file() else None
-        except (OSError, ValueError):
-            result[key] = None
-    return result
+    return {key: _read_object(directory, f"git_{key}.json") or None for key in ("before", "after", "commit")}
 
 
 def journal(directory: Path, *, after: int | None = None, before: int | None = None) -> list[dict]:
@@ -119,6 +157,30 @@ def directory_for(job: dict) -> Path:
     return run_dir(target, job["id"])
 
 
+def _attempt_info(directory: Path, task: dict, executor: str) -> None:
+    """Also surface actionable errors for v1 runs, without rewriting sealed files."""
+    parts = ("tasks", task["id"])
+    task["preflight"] = _read_object(directory, *parts, "preflight.json")
+    if not task["attempts"]:
+        return
+    last = f"attempt-{task['attempts']}"
+    task["verification_summary"] = _read(directory, *parts, last, "verification.log", tail=2048)
+    if task["status"] != "FAILED":
+        return
+    detail = next((f for f in task["review_findings"] if f.get("kind") == "diagnostic"), None)
+    if not detail:
+        code = task.get("executor_exit_code")
+        if code:
+            detail = diagnose(_read(directory, *parts, last, "executor.log", tail=6000),
+                              "execution", executor, code)
+        else:
+            detail = diagnose(task["verification_summary"], "verification", executor)
+    if detail:
+        task["diagnostic"] = detail
+        if "Executor basic check failed" in (task["review_summary"] or ""):
+            task["review_summary"] = detail["message"] + " 验收命令未执行。"
+
+
 def snapshot(run_id: str) -> dict:
     job = coding_job(run_id)
     result = _summary(job)
@@ -149,16 +211,20 @@ def snapshot(run_id: str) -> dict:
             result[key] = run[key]
         for key in ("completed_task_ids", "failed_task_ids"):
             result[key] = json.loads(run[key])
+        if "resume_action" in run.keys() and run["resume_action"]:
+            result["resume_action"] = run["resume_action"]
         rows = conn.execute("SELECT * FROM tasks WHERE run_id=? ORDER BY order_index", (run_id,))
         for row in rows:
             task = dict(row)
             for key in ("verification_commands", "scope", "acceptance_criteria", "review_findings"):
                 task[key] = json.loads(task[key])
             task["retries"] = max(0, task["attempts"] - 1)
-            task["verification_summary"] = _read(
-                directory, "tasks", task["id"], f"attempt-{task['attempts']}", "verification.log", tail=2048
-            ) if task["attempts"] else ""
+            task["verification_summary"] = ""
+            _attempt_info(directory, task, result["executor"])
+            if task.get("diagnostic") and result["error_message"] == "存在未通过的任务":
+                result["error_message"] = f"任务 {task['order_index']} 未通过。{task['diagnostic']['message']}"
             result["tasks"].append(redact_data(task))
+        result["completed_task_ids"] = [t["id"] for t in result["tasks"] if t["status"] == "PASSED"]
     if job["status"] == "failed" and result["status"] not in ("FAILED", "CANCELED"):
         result.update(status="FAILED", current_task_id=None, error_message=job["error"])
         for task in result["tasks"]:
@@ -167,6 +233,47 @@ def snapshot(run_id: str) -> dict:
             elif task["status"] == "PENDING":
                 task["status"] = "SKIPPED"
     return result
+
+
+def _inherited_verification(run: dict, task: dict, cache: dict) -> dict | None:
+    """Link back to the attempt that passed, even across multiple continuations."""
+    child = run["id"]
+    index = task["order_index"] - 1
+    if task["attempts"] or not task.get("source_task_id") or task["status"] != "PASSED" or index < 0:
+        return None
+    seen = set()
+    while child and child not in seen:
+        seen.add(child)
+        if child not in cache:
+            try:
+                job = coding_job(child)
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    return None
+                raise
+            payload = json.loads(job["payload_json"])
+            if (job["session_id"] != run["session_id"] or payload["path"] != run["path"]
+                    or payload["trace"]["source_revision"] != run["source_revision"]):
+                return None
+            cache[child] = payload.get("recovery", {})
+        checkpoint = cache[child]
+        tasks = checkpoint.get("plan", {}).get("tasks", [])
+        if index >= len(tasks) or index + 1 >= checkpoint["start_index"]:
+            return None
+        child = checkpoint["parent_run_id"]
+        task_id = tasks[index]["task_id"]
+        if len(seen) == 1 and task_id != task["source_task_id"]:
+            return None
+        directory = run_dir(Path(run["path"]), child)
+        parts = ("tasks", task_id)
+        attempts = _read_object(directory, *parts, "attempts.json").get("attempts")
+        if isinstance(attempts, list) and attempts:
+            last = attempts[-1]
+            if not isinstance(last, dict) or last.get("outcome") != "PASSED":
+                return None
+            return {"run_id": child, "task_id": task_id, "kind": last.get("kind", "attempt"),
+                    "content": _read(directory, *parts, f"attempt-{len(attempts)}", "verification.log")}
+    return None
 
 
 def report(run_id: str) -> dict:
@@ -178,13 +285,31 @@ def report(run_id: str) -> dict:
     if not body:
         raise HTTPException(404, run["error_message"] or "没有可用的验收报告")
     logs = []
+    checkpoints = {}
     for task in run["tasks"]:
         attempts = []
+        history = _read_object(directory, "tasks", task["id"], "attempts.json").get("attempts", [])
         for number in range(1, min(task["attempts"], run["max_attempts"]) + 1):
             log = _read(directory, "tasks", task["id"], f"attempt-{number}", "verification.log")
-            attempts.append({"attempt": number, "content": log})
+            record = history[number - 1] if isinstance(history, list) and number <= len(history) else {}
+            kind = record.get("kind") if isinstance(record, dict) else None
+            record = record if isinstance(record, dict) else {}
+            executed = record.get("executor_success")
+            exit_code = record.get("executor_exit_code")
+            issue = None
+            if executed is False:
+                issue = diagnose(_read(directory, "tasks", task["id"], f"attempt-{number}", "executor.log",
+                                       tail=6000), "execution", run["executor"], exit_code)
+            elif record.get("review_status") == "FAILED":
+                issue = diagnose(log, "verification", run["executor"])
+            attempts.append({"attempt": number, "content": log, "kind": kind or "attempt",
+                             "commands": record.get("commands"), "executor_success": executed,
+                             "executor_exit_code": exit_code, "diagnostic": issue})
+        if task.get("diagnostic") and task["diagnostic"]["message"] not in body:
+            body += f"\n\n## 任务 {task['order_index']} · 日志诊断\n\n{task['diagnostic']['message']}\n"
         logs.append({"task_id": task["id"], "title": task["title"], "status": task["status"],
-                     "attempts": attempts})
+                     "attempts": attempts, "preflight": task.get("preflight"), "source_task_id": task.get("source_task_id"),
+                     "inherited": _inherited_verification(run, task, checkpoints)})
     return {"run_id": run_id, "report": body, "verification_logs": logs, "git": run["git"],
             "source_revision": run["source_revision"],
-            "artifacts": json.loads(_read(directory, "artifacts.json") or "{}")}
+            "artifacts": _read_object(directory, "artifacts.json")}

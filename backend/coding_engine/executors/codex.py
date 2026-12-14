@@ -19,6 +19,7 @@ class CodexExecutor(StreamingCliExecutor):
         completed_tasks: list[CompletedTaskContext] | None = None,
         project_memory: str = "",
     ) -> list[str]:
+        effort = settings.codex_reasoning_effort
         return [
             self.command,
             "exec",
@@ -27,6 +28,7 @@ class CodexExecutor(StreamingCliExecutor):
             "never",
             "--sandbox",
             "workspace-write",
+            *(["-c", f'model_reasoning_effort="{effort}"'] if effort else []),
             self.build_prompt(
                 task,
                 retry_feedback,

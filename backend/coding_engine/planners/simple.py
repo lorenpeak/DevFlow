@@ -11,6 +11,11 @@ from coding_engine.utils.id_generator import generate_uuid
 
 
 class SimplePlanner(Planner):
+    @staticmethod
+    def uses_npm(requirement: str) -> bool:
+        return bool(re.search(r"\b(react|vue|vite|next\.js|npm)\b", requirement, re.I)
+                    and not re.search(r"\b(python|fastapi|django|flask|pytest)\b", requirement, re.I))
+
     def plan(
         self,
         *,
@@ -30,15 +35,35 @@ class SimplePlanner(Planner):
         planned = self._build_tasks(command, requirement, audit_report)
         if source_summary.startswith("# DevFlow · "):
             # Never use arbitrary lines of a long API spec as task titles.
-            if "pytest" not in source_summary.lower() and re.search(
-                r"\b(react|vue|vite|next\.js|npm)\b", source_summary, re.I
-            ) and not re.search(r"\b(python|fastapi|django|flask)\b", source_summary, re.I):
+            if self.uses_npm(source_summary):
                 for task in planned:
                     if task["verification_commands"]:
                         task["verification_commands"] = ["npm run build"]
+                    if task["title"].startswith("实现核心功能：") or task["title"] == "按需求完成最小代码修改":
+                        task["scope"] = ["src", "tests", "README.md"] if command == "create" else task["scope"]
+                        task["verification_commands"] = ["npm run build"]
+                        task["acceptance_criteria"].append(
+                            "测试覆盖真实功能的正常和错误路径，涉及 API 时模拟外部调用并验证响应与错误码"
+                        )
             # The complete versioned input is already in project memory.
             for task in planned:
                 task["description"] = task["description"].replace(source_summary, "项目约束中的已确认需求")
+            if command == "create" and len(planned) > max_tasks and max_tasks >= 3:
+                # Keep the scaffold and final checks separate. Distribute adjacent
+                # features evenly instead of putting every overflow item at the end.
+                features = planned[1:-1]
+                groups = max_tasks - 2
+                grouped = []
+                for i in range(groups):
+                    items = features[i * len(features) // groups:(i + 1) * len(features) // groups]
+                    grouped.append({
+                        "title": "实现核心功能：" + "、".join(t["title"].split("：", 1)[-1] for t in items),
+                        "description": "\n".join(t["description"] for t in items),
+                        "scope": list(dict.fromkeys(s for t in items for s in t["scope"])),
+                        "acceptance_criteria": list(dict.fromkeys(c for t in items for c in t["acceptance_criteria"])),
+                        "verification_commands": list(dict.fromkeys(c for t in items for c in t["verification_commands"])),
+                    })
+                planned = [planned[0], *grouped, planned[-1]]
             if len(planned) > max_tasks:
                 # Merge the tail instead of dropping features or the final verification.
                 merged = planned[max_tasks - 1:]

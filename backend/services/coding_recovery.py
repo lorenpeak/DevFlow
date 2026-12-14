@@ -42,7 +42,7 @@ def _settle(job: dict) -> str | None:
                 if stream.read(1) != b"\n":
                     stream.write(b"\n")
         tasks = TaskRepository(session).list_by_run(run.id)
-        terminal = run.status in (RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.CANCELED)
+        terminal = run.status in (RunStatus.SUCCESS, RunStatus.FAILED, RunStatus.CANCELED, RunStatus.PAUSED)
         if not terminal:
             changed = WorkflowStateMachine().fail_unfinished_run(run, tasks, INTERRUPTED)
             session.commit()
@@ -52,20 +52,27 @@ def _settle(job: dict) -> str | None:
         if not terminal or not (directory / "report.md").is_file():
             ReportService().generate(run, tasks, directory)
             progress.emit("REPORT_CREATED", "report.md")
-        error = None if run.status == RunStatus.SUCCESS else run.error_message or INTERRUPTED
-        final_event = "RUN_FAILED" if error else "RUN_FINISHED"
+        error = None if run.status in (RunStatus.SUCCESS, RunStatus.PAUSED) else run.error_message or INTERRUPTED
+        final_event = "RUN_PAUSED" if run.status == RunStatus.PAUSED else "RUN_FAILED" if error else "RUN_FINISHED"
         if not events or events[-1]["event_type"] != final_event:
             progress.emit(final_event, error or "success")
         seal_artifacts(directory, payload["trace"])
+        job["paused"] = run.status == RunStatus.PAUSED
+        job["passed_count"] = sum(t.status == TaskStatus.PASSED for t in tasks)
         return error
 
 
 def recover_job(job_id: str) -> None:
+    job = {}
     try:
-        error = _settle(coding_job(job_id))
+        job = coding_job(job_id)
+        error = _settle(job)
     except Exception as exc:
         logger.exception("Failed to reconcile coding run %s", job_id)
         error = f"{INTERRUPTED}，物料恢复失败。{redact_text(exc)}"
     status = "failed" if error else "completed"
-    result = {"type": "error" if error else "done", "run_id": job_id, "message": error}
-    update_job(job_id, status=status, phase="done", error=error, result_json=json.dumps(result, ensure_ascii=False))
+    result = {**(job.get("result") or {}), "type": "error" if error else "done", "run_id": job_id, "message": error}
+    if "passed_count" in job:
+        result["passed_count"] = job["passed_count"]
+    update_job(job_id, status=status, phase="paused" if job.get("paused") else "done",
+               error=error, result_json=json.dumps(result, ensure_ascii=False))

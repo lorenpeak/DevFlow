@@ -4,16 +4,35 @@ import shutil
 import subprocess
 import threading
 from abc import abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 from coding_engine.core.config import settings
 from coding_engine.executors.base import CodingExecutor
 from coding_engine.schemas.task import CodingTask, CompletedTaskContext, ExecutionContext, ExecutionResult, RetryFeedback
 from coding_engine.utils.redaction import redact_data, redact_text
-from coding_engine.utils.processes import stop_tree
+from coding_engine.utils.processes import stop_tree, verification_env
 
-# 流式 CLI 执行器
+def _without_prompt_echo(lines: Iterable[str], prompt: str) -> Iterator[str]:
+    """Skip the CLI's echoed input so it cannot masquerade as an execution error."""
+    stream = iter(lines)
+    expected = iter(prompt.splitlines())
+    first = next(expected, None)
+    for line in stream:
+        if first and line.rstrip("\r\n") == first:
+            yield "[已省略重复的任务输入]\n"
+            for wanted in expected:
+                echoed = next(stream, None)
+                if echoed is None:
+                    return
+                if echoed.rstrip("\r\n") != wanted:
+                    yield echoed
+                    break
+            first = None
+        else:
+            yield line
+
+
 class StreamingCliExecutor(CodingExecutor):
     """Shared behavior for executors that drive an external coding CLI.
 
@@ -63,6 +82,12 @@ class StreamingCliExecutor(CodingExecutor):
             f"范围：\n{scope or '- 未指定'}\n\n"
             f"验收标准：\n{criteria or '- 未指定'}\n\n"
             f"任务完成后由工作台执行以下验收命令，请确保项目已准备好相应测试和依赖。\n{verification or '仅基础检查'}\n\n"
+            "保留已完成功能，在目标目录内增量修改。只完成本任务，不执行提交或发布。"
+            "范围中的目录为规划建议，沿用现有目录结构。按需检索相关文件和约束，避免读取整份交付包。"
+            "这是非交互任务，直接实现并简短总结，不启动常驻进程、浏览器或其他代理。"
+            "涉及功能时请补充真实行为和失败分支测试，使用本地模拟服务，禁止调用付费接口。"
+            "若指定 tests/devflow-XX.test.mjs，请用 node:test 在对应路径验证本次的真实业务逻辑。"
+            "不重复运行工作台的耗时构建。遇到额度、网络、安装权限阻塞，明确报告，不要反复重试或扫描其他项目。\n\n"
             f"{run_context}"
             f"{retry_context}"
             f"禁止事项：不要做无关重构，不要自动提交 git commit。"
@@ -93,6 +118,7 @@ class StreamingCliExecutor(CodingExecutor):
             process = subprocess.Popen(
                 command,
                 cwd=context.path,
+                env=verification_env() if context.isolate_environment else None,
                 text=True,
                 stdin=subprocess.PIPE,
                 encoding="utf-8", errors="replace",
@@ -123,7 +149,9 @@ class StreamingCliExecutor(CodingExecutor):
                 with log_path.open("w", encoding="utf-8") as log_file:
                     log_file.write(f"$ {' '.join(command)}\n\n")
                     assert process.stdout is not None
-                    for line in process.stdout:
+                    lines = (_without_prompt_echo(process.stdout, prompt) if self.display_name == "Codex"
+                             else process.stdout)
+                    for line in lines:
                         line = redact_text(line)
                         output_lines.append(line)
                         log_file.write(line)

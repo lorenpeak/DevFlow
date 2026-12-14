@@ -43,6 +43,7 @@ class ExecutionContext(BaseModel):
     retry_feedback: RetryFeedback | None = None
     completed_tasks: list[CompletedTaskContext] = Field(default_factory=list)
     project_memory: str = ""
+    isolate_environment: bool = False
 
 
 class ExecutionResult(BaseModel):

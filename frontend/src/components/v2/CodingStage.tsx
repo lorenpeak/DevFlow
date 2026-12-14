@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AlertCircle, ArrowLeft, CheckCircle2, ChevronDown, FolderOpen, History as HistoryIcon, Play, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { useCodingRun } from '../../hooks/useCodingRun';
-import { listRuns, startRun } from '../../services/codingApi';
-import { versions, type CodingConfig, type History } from '../../types/coding';
+import { checkEnvironment, listRuns, resumeRun, startRun } from '../../services/codingApi';
+import { versions, type CodingConfig, type History, type Preflight, type ResumeAction } from '../../types/coding';
 import CodingConsole, { statusText } from './CodingConsole';
+import CodingRecovery, { EnvironmentChecks } from './CodingRecovery';
 
 const defaults: CodingConfig = {
   path: '', mode: 'create', planner: 'simple', strategy: 'skeleton-first', executor: 'codex',
@@ -18,6 +19,8 @@ export default function CodingStage({ sessionId, onBack }: { sessionId: string; 
   const [config, setConfig] = useState(defaults);
   const [expanded, setExpanded] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [environment, setEnvironment] = useState<Preflight>();
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -31,7 +34,9 @@ export default function CodingStage({ sessionId, onBack }: { sessionId: string; 
       if (ac.signal.aborted) return;
       setHistory(response);
       const last = sessionStorage.getItem(memoryKey);
-      const pick = response.runs.find((r) => r.id === last) ?? response.runs[0];
+      const active = response.runs.find(r => ['pending', 'running'].includes(r.job_status));
+      const previous = response.runs.find(r => r.id === last);
+      const pick = active ?? response.runs.find(r => r.path === previous?.path) ?? previous ?? response.runs[0];
       if (pick) {
         setSelected((id) => id || pick.id);
         setConfig((prev) => prev.path ? prev : { ...prev, path: pick.path, mode: 'update' });
@@ -47,10 +52,43 @@ export default function CodingStage({ sessionId, onBack }: { sessionId: string; 
     setSelected(id);
     setError('');
   };
-  const busy = saving || !!history?.runs.some((r) => ['running', 'pending'].includes(r.job_status))
+  const busy = saving || checking || !!history?.runs.some((r) => ['running', 'pending'].includes(r.job_status))
     || !!run && ['running', 'pending'].includes(run.job_status);
   const ready = history?.readiness;
-  const update = (patch: Partial<CodingConfig>) => setConfig((prev) => ({ ...prev, ...patch }));
+  const update = (patch: Partial<CodingConfig>) => {
+    setEnvironment(undefined);
+    setConfig((prev) => ({ ...prev, ...patch }));
+  };
+  const inspect = async () => {
+    if (busy || !ready?.ready) return;
+    setChecking(true);
+    setError('');
+    try {
+      setEnvironment(await checkEnvironment(sessionId, config, ready.source_revision));
+    } catch (e) {
+      setEnvironment(undefined);
+      setError(e instanceof Error ? e.message : '环境预检失败');
+    } finally {
+      setChecking(false);
+    }
+  };
+  const recover = async (action: ResumeAction, taskId: string) => {
+    if (busy || !run || !ready?.ready || ready.source_revision !== run.source_revision) return;
+    setSaving(true);
+    setError('');
+    try {
+      const result = await resumeRun(run.id, taskId, action, run.source_revision);
+      select(result.run_id);
+      setExpanded(false);
+      update({ path: run.path, mode: 'update' });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '无法恢复原计划，请刷新重试');
+    } finally {
+      setSaving(false);
+      reload();
+    }
+  };
+  const latest = history?.runs.find(r => r.path === run?.path);
   const submit = async () => {
     if (busy || !ready?.ready) return;
     setError('');
@@ -83,12 +121,12 @@ export default function CodingStage({ sessionId, onBack }: { sessionId: string; 
               <>
                 <label className="relative min-w-0">
                   <HistoryIcon className="absolute left-3 top-3 text-slate-400" size={15} />
-                  <select aria-label="历史编码 Run" value={selected} onChange={(e) => select(e.target.value)}
+                  <select aria-label="历史编码 Run" value={selected} disabled={saving} onChange={(e) => select(e.target.value)}
                     className="h-10 w-full max-w-[19rem] rounded-lg border border-slate-200 bg-white pl-9 pr-3 text-sm">
                     {history.runs.map((item) => (
                       <option key={item.id} value={item.id}>
                         {new Date(item.created_at).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
-                        {' · '}PRD v{item.prd_version} · {statusText[item.status]} · {item.id.slice(0, 6)}
+                        {' · '}PRD v{item.prd_version} · {item.resume_action === 'recheck' ? '复验 · ' : item.parent_run_id ? '续跑 · ' : ''}{statusText[item.status]} · {item.id.slice(0, 6)}
                       </option>
                     ))}
                   </select>
@@ -160,21 +198,31 @@ export default function CodingStage({ sessionId, onBack }: { sessionId: string; 
                   onChange={(e) => update({ max_attempts: Number(e.target.value) })} />
               </label>
             </fieldset>
+            {environment && <div className="border-t border-slate-100 px-5 py-3" role="status">
+              <EnvironmentChecks value={environment} />
+            </div>}
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-5 py-4">
               <div className="max-w-2xl text-xs leading-5 text-slate-500">
                 <p>{config.mode === 'create' ? '新建需要空目录或尚未创建的目录。' : '更新会直接修改已有项目的文件。'}
                   执行器会读取需求文档，验收命令使用本机权限。请仅运行可信项目。</p>
                 {config.planner === 'llm' && <p>LLM 规划会把需求与项目约束发送到后端配置的 OpenAI 兼容服务。</p>}
               </div>
-              <button disabled={!ready.ready || !config.path.trim() || busy} className="inline-flex h-10 items-center gap-2 rounded-lg bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300">
-                <Play size={15} fill="currentColor" /> {saving ? '正在启动…' : busy ? '编码任务进行中' : '开始编码执行'}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => void inspect()} className={smallButton}
+                  disabled={!ready.ready || !config.path.trim() || busy}>{checking ? '检查中…' : '环境预检'}</button>
+                <button disabled={!ready.ready || !config.path.trim() || busy || environment?.ready === false} className="inline-flex h-10 items-center gap-2 rounded-lg bg-sky-600 px-5 text-sm font-semibold text-white hover:bg-sky-700 disabled:cursor-not-allowed disabled:bg-slate-300">
+                  <Play size={15} fill="currentColor" /> {saving ? '正在启动…' : busy && !checking ? '编码任务进行中' : '开始编码执行'}
+                </button>
+              </div>
             </div>
           </form>
         )}
         {selected && !run && <div className="rounded-xl border bg-white p-5 text-sm text-slate-500">正在恢复执行快照…</div>}
         {notice && <p role="status" className="break-all text-sm text-amber-700">{notice}{connection === 'retry' && ' · 正在重连'}</p>}
-        {run && <CodingConsole key={run.id} run={run} report={report} connection={connection} />}
+        {run && <CodingConsole key={run.id} run={run} report={report} connection={connection}
+          select={select} controls={ready && <CodingRecovery run={run} select={select} busy={busy}
+            current={ready.ready && ready.source_revision === run.source_revision}
+            newer={latest && latest.id !== run.id ? latest.id : undefined} onResume={recover} />} />}
       </div>
     </main>
   );
