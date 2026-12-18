@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="508" viewBox="0 0 1040 508" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">DevFlow 从需求确认到编码验收的工作流</title>
+  <desc id="desc">确认 PRD 后校验文档依赖并冻结输入，规划串行任务。每项依次编码和验收，通过则执行下一项，可修复的失败仅重试本项。完成或停止后汇总运行报告。工作台通过 SSE 接收运行快照与增量事件。</desc>
+  <rect width="1040" height="508" rx="20" fill="#f3f6fb"/>
+  <g fill="#fff" stroke="#cbd9ec" stroke-width="1.5">
+    <rect x="24" y="24" width="296" height="138" rx="14"/>
+    <rect x="372" y="24" width="296" height="138" rx="14"/>
+    <rect x="720" y="24" width="296" height="138" rx="14"/>
+    <rect x="720" y="210" width="296" height="138" rx="14" stroke="#cccbf1"/>
+    <rect x="372" y="210" width="296" height="138" rx="14" stroke="#cccbf1"/>
+    <rect x="24" y="210" width="296" height="138" rx="14" fill="#e2f6f2" stroke="#a0d9cc"/>
+  </g>
+
+  <g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path stroke="#406aab" d="M330 93h31m-9-9 9 9-9 9M678 93h31m-9-9 9 9-9 9M868 171v29m-9-9 9 9 9-9"/>
+    <path stroke="#645ab6" d="M710 279h-31m9-9-9 9 9 9"/>
+    <path stroke="#138271" d="M362 279h-31m9-9-9 9 9 9"/>
+    <path stroke="#645ab6" d="M520 349v27q0 12 12 12h324q12 0 12-12v-18m-9 9 9-9 9 9"/>
+  </g>
+  <rect x="540" y="370" width="308" height="36" rx="18" fill="#e9e7fa"/>
+
+  <g font-family="'Microsoft YaHei','PingFang SC','Noto Sans CJK SC','Noto Sans SC',sans-serif">
+    <g font-size="21" font-weight="700" fill="#2457a7">
+      <text x="48" y="65">01</text>
+      <text x="396" y="65">02</text>
+      <text x="744" y="65">03</text>
+      <text x="744" y="251" fill="#5945ad">04</text>
+      <text x="396" y="251" fill="#5945ad">05</text>
+      <text x="48" y="251" fill="#086b5e">06</text>
+    </g>
+    <g font-size="24" font-weight="700" fill="#142b4a">
+      <text x="89" y="66">确认需求</text>
+      <text x="437" y="66">校验版本</text>
+      <text x="785" y="66">拆分任务</text>
+      <text x="785" y="252">执行当前任务</text>
+      <text x="437" y="252">逐项验收</text>
+      <text x="89" y="252" fill="#09584f">汇总运行报告</text>
+    </g>
+    <g font-size="20" fill="#374c67">
+      <text x="48" y="103">澄清需求，撰写并评审 PRD</text>
+      <text x="48" y="134">按需改写，用户确认基线</text>
+      <text x="396" y="103">核对接口文档与提示词依赖</text>
+      <text x="396" y="134">冻结本次运行的输入</text>
+      <text x="744" y="103">规则或 LLM 生成串行计划</text>
+      <text x="744" y="134">新项目先搭建可运行骨架</text>
+      <text x="744" y="289">Codex CLI / Claude Code</text>
+      <text x="744" y="320">在目标目录写入代码</text>
+      <text x="396" y="289">检查执行结果</text>
+      <text x="396" y="320">按计划运行验证命令</text>
+      <text x="48" y="289" fill="#215952">全部通过或提前停止时</text>
+      <text x="48" y="320" fill="#215952">关联版本、日志与 Git 变更</text>
+    </g>
+    <text x="694" y="395" font-size="18" font-weight="600" fill="#493c92" text-anchor="middle">通过则继续，失败可重试本项</text>
+
+    <rect x="24" y="426" width="992" height="60" rx="12" fill="#182f51"/>
+    <g font-size="20" fill="#f4f8ff" text-anchor="middle">
+      <text x="107" y="463" fill="#91e5d9" font-weight="700">进度追踪</text>
+      <text x="333" y="463">SQLite + events.jsonl</text>
+      <text x="623" y="463">快照与增量事件</text>
+      <text x="887" y="463">SSE 推送至工作台</text>
+    </g>
+    <path d="M190 441v30" stroke="#597290" stroke-width="1.5"/>
+    <path d="M470 456h30m-8-8 8 8-8 8M742 456h30m-8-8 8 8-8 8" stroke="#91e5d9" fill="none" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>
+  </g>
+</svg>

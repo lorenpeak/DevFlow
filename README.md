@@ -1,6 +1,27 @@
 # DevFlow · 需求驱动的 AI 开发工作台
 
-在同一份方案中完成需求澄清、PRD 基线确认、接口文档和开发提示词生成，然后启动本地编码。运行期间可以离开页面。再次打开方案的“编码执行与验收”，可继续查看任务、验收输出、Git 快照和最终报告。
+DevFlow 把用户确认的产品需求文档（PRD）、接口文档和开发提示词转成一组可逐项验收的编码任务。打开任意一次运行（Run），就能对照当时的需求版本、每次尝试的命令输出和 Git 变更，定位实现偏差。
+
+![DevFlow 核心流程，从确认需求、校验版本、拆分任务，到串行编码、逐项验收和汇总报告](docs/devflow-workflow.svg)
+
+FastAPI 后台任务直接调用 `RunService`。React 工作台通过 SSE 展示进度，关闭页面后本机后端仍可继续执行。
+
+## 代码已生成，执行器却提前退出怎么办？
+
+假设任务 1 已写入项目骨架，但执行器在验收前因额度不足退出。DevFlow 保留文件，将任务 1 标为 `FAILED`，后续任务标为 `SKIPPED`。
+
+1. 确认需求版本和目标目录未变。若原任务有可复验的命令，在 **编码执行与验收** 中选择 **仅复验任务 1**。这一步只运行本机验收命令，不调用模型。
+2. 复验通过且还有后续任务时，新 Run 停在 `PAUSED`。恢复执行器额度后，选择 **从任务 2 继续**。暂停期间若源码有变化，系统会先复验上一步。
+3. 如果执行器已经可用，也可以直接选择 **复验通过后从任务 2 继续**。复验失败会停在任务 1。每次恢复都沿用原计划并创建新的 Run，原始失败记录可随时回查。
+
+## 核心实现
+
+| 关注点 | 处理方式 | 源码 |
+| --- | --- | --- |
+| 需求变更后如何避免使用旧文档？ | PRD 初稿评审未通过时最多自动改写一轮。启动编码时核对基线和文档依赖，拦截过期产物，保存版本与正文哈希。 | [文档评审](backend/services/document_service.py) · [输入校验](backend/services/coding_inputs.py) |
+| 任务失败后从哪里继续？ | 规则或 LLM 生成串行计划。Run 和 Task 分别跟踪状态，只有当前任务会自动重试。 | [规划器](backend/coding_engine/planners/) · [状态机](backend/coding_engine/domain/state_machine.py) · [恢复逻辑](backend/services/coding_resume.py) |
+| 如何避免测试全跳过却验收通过？ | 标准模式下，若 `node --test` 输出的通过数为 0，即使退出码为 0 也判失败。未配置验证命令时仅做基础检查。 | [命令验收](backend/coding_engine/reviewers/command.py) · [质量测试](backend/tests/test_coding_quality.py) |
+| 刷新页面会丢进度吗？ | 服务端先订阅事件，再发送任务快照和最近 300 条事件。后续按序号推送，发现缺口时从 `events.jsonl` 补齐。 | [SSE 接口](backend/api/coding_runs.py) · [执行面板](frontend/src/components/v2/CodingStage.tsx) |
 
 ## 本机启动
 
@@ -42,7 +63,7 @@ npm run dev
 1. 创建或打开方案，完成澄清并生成 PRD。在 PRD 审阅页确认当前基线。
 2. 基于这份 PRD 生成接口文档，再使用 PRD 与接口文档生成开发提示词。若提示词曾跳过接口文档，带上当前接口文档重新生成即可。
 3. 从提示词页进入 **编码执行与验收**。核对三份版本，填写后端机器上的绝对路径。新项目选 `create`，目录可以为空或尚未创建，父目录须存在。已有项目选 `update`。
-4. 选择 Simple 或 LLM Planner、`skeleton-first` 策略和执行器，点击 **开始编码执行**。默认最多 6 个 Task，每个 Task 最多尝试 2 次。未通过的任务会收到上一轮失败反馈。尝试用尽后，后续任务标记为 `SKIPPED`。
+4. 选择 Simple 或 LLM Planner、`skeleton-first` 策略和执行器，点击 **开始编码执行**。默认最多 6 个 Task，每个 Task 最多尝试 2 次。可修复的失败会将反馈传给下一次尝试。遇到额度不足、登录失效等阻断问题或耗尽尝试次数时，后续任务标记为 `SKIPPED`。
 5. 点击 Task 可筛选日志。“验收记录”按任务和尝试次数展示命令输出。“运行报告”和“Git 变更”给出最终结果。同一标签页刷新会恢复所选 Run，新打开的方案默认显示最近一次 Run。
 
 ## 主要配置
@@ -82,6 +103,14 @@ npm run dev
 
 ## 开发与验证
 
-在后端目录及其虚拟环境中运行 `python -m pytest -q`。测试使用临时项目和 Mock Executor，真实运行调度器、SQLite、命令验收器和 SSE。前端在 `frontend/` 中执行 `npm run build`。只运行服务时，Python 依赖可使用较小的 `requirements.txt`。
+安装 `requirements-dev.txt` 后，在 `backend/` 目录激活虚拟环境，确保 Git、Node.js 和 npm 可用。以下示例使用临时项目和 Mock Executor，无需配置模型密钥或登录编码 CLI。
 
-具体改造步骤、五个编码 API 及重连协议见 [融合计划与接口说明](docs/devflow-integration.md)。
+```sh
+python -m pytest -q -k "live_sse_reconnect or quota_recheck_resume or zero_passing_tests"
+```
+
+示例覆盖 [SSE 断线重连](backend/tests/test_coding_runs.py)、[额度不足后的复验与续跑](backend/tests/test_coding_resume.py) 和 [零通过测试的拦截](backend/tests/test_coding_quality.py)。调度器、SQLite、命令验收器和 SSE 均使用实际实现。
+
+完整后端测试使用 `python -m pytest -q`。前端在 `frontend/` 中执行 `npm run build`。只运行服务时，Python 依赖可使用较小的 `requirements.txt`。
+
+环境预检、编码 API、恢复条件和重连协议见 [融合计划与接口说明](docs/devflow-integration.md)。
