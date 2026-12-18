@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
+from coding_engine.services.project import commands_for, mentions
 import re
 
 from coding_engine.planners.base import Planner
@@ -13,8 +15,7 @@ from coding_engine.utils.id_generator import generate_uuid
 class SimplePlanner(Planner):
     @staticmethod
     def uses_npm(requirement: str) -> bool:
-        return bool(re.search(r"\b(react|vue|vite|next\.js|npm)\b", requirement, re.I)
-                    and not re.search(r"\b(python|fastapi|django|flask|pytest)\b", requirement, re.I))
+        return mentions(requirement, r"react|vue|vite|next\.js|npm|node\.js|typescript|pnpm")
 
     def plan(
         self,
@@ -35,13 +36,16 @@ class SimplePlanner(Planner):
         planned = self._build_tasks(command, requirement, audit_report)
         if source_summary.startswith("# DevFlow · "):
             # Never use arbitrary lines of a long API spec as task titles.
-            if self.uses_npm(source_summary):
+            checks = commands_for(source_summary, Path(path) if command == "update" else None, self.uses_npm(source_summary))
+            for task in planned:
+                if task["verification_commands"] or task["title"] == "按需求完成最小代码修改":
+                    task["verification_commands"] = checks.copy()
+            if "npm run build" in checks:
                 for task in planned:
-                    if task["verification_commands"]:
-                        task["verification_commands"] = ["npm run build"]
                     if task["title"].startswith("实现核心功能：") or task["title"] == "按需求完成最小代码修改":
                         task["scope"] = ["src", "tests", "README.md"] if command == "create" else task["scope"]
-                        task["verification_commands"] = ["npm run build"]
+                        if len(checks) > 1:
+                            task["scope"] = ["frontend", "backend", "tests", "README.md"]
                         task["acceptance_criteria"].append(
                             "测试覆盖真实功能的正常和错误路径，涉及 API 时模拟外部调用并验证响应与错误码"
                         )

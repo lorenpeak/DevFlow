@@ -4,6 +4,9 @@ import os
 import re
 import shlex
 import shutil
+from coding_engine.services.project import working_dir
+from coding_engine.services.traceability import passing_ids
+from coding_engine.reviewers.counts import parse_count
 import subprocess
 import threading
 from pathlib import Path
@@ -72,6 +75,9 @@ class CommandReviewer(Reviewer):
                     context.on_output(line)
 
             for index, command in enumerate(task.verification_commands, start=1):
+                cwd = working_dir(Path(context.path), command)
+                if cwd != Path(context.path):
+                    output(f"cwd: {cwd.name}")
                 output(f"$ {command}")
                 if not command.strip():
                     output(f"verification command {index} is empty")
@@ -81,7 +87,7 @@ class CommandReviewer(Reviewer):
                     process = subprocess.Popen(
                         self._approved_args(command) if self.restricted else command,
                         shell=not self.restricted,
-                        cwd=context.path,
+                        cwd=cwd,
                         env=verification_env() if self.restricted else {**os.environ, "PYTHONUNBUFFERED": "1"},
                         stdin=subprocess.DEVNULL,
                         stdout=subprocess.PIPE,
@@ -104,17 +110,25 @@ class CommandReviewer(Reviewer):
 
                 watchdog = threading.Timer(self.timeout_seconds, expire)
                 watchdog.start()
-                node_test = self.restricted and command.startswith("node --test")
-                passed_tests = None
+                normalized = " ".join(command.split())
+                go_test = self.restricted and normalized == "go test ./..."
+                test = go_test or normalized.startswith(("node --test", "npm test", "npm run test", "pnpm test",
+                                                         "pytest", "python -m pytest", "python3 -m pytest"))
+                ids = set()
+                passed_tests = 0 if go_test else None
                 try:
                     assert process.stdout is not None
                     with process.stdout:
                         for line in process.stdout:
                             output(line)
-                            if node_test:
-                                match = re.match(r"^(?:#|ℹ)\s+pass\s+(\d+)\s*$", line)
-                                if match:
-                                    passed_tests = int(match[1])
+                            if test:
+                                ids.update(passing_ids(line))
+                                if go_test:
+                                    passed_tests += int(line.startswith("--- PASS: "))
+                                    continue
+                                count = parse_count(line)
+                                if count is not None:
+                                    passed_tests = count if passed_tests is None else min(count, passed_tests)
                     code = process.wait()
                 finally:
                     watchdog.cancel()
@@ -128,6 +142,8 @@ class CommandReviewer(Reviewer):
                     findings.append(self._finding(index, "FAILED", code))
                     return self._failed_result(index, "没有实际通过的测试", findings)
                 findings.append(self._finding(index, "PASSED" if code == 0 else "FAILED", code))
+                findings[-1].update(command=redact_text(command), passed_tests=passed_tests,
+                                    requirement_ids=sorted(ids), cwd=str(cwd.relative_to(context.path)))
                 if code != 0:
                     return self._failed_result(index, f"exited with code {code}", findings)
 
@@ -152,6 +168,10 @@ class CommandReviewer(Reviewer):
             raise ValueError("验收命令不在允许列表中，请使用项目标准测试或构建命令")
         if os.name == "nt" and args[0] == "python3":
             args[0] = "python"
+        if base == "go test ./...":
+            args.insert(2, "-v")
+        if "pytest" in args and "-q" not in args:
+            args.append("-v")
         args[0] = shutil.which(args[0]) or args[0]
         return args
 

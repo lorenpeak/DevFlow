@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from coding_engine.reviewers.counts import grade
 from pathlib import Path
 
 from coding_engine.core.config import settings
@@ -35,6 +36,11 @@ class ReportService:
             if run.session_id else "Verification commands execute in the target project with local permissions.",
             "",
         ]
+        if run.session_id:
+            from coding_engine.services.traceability import section
+            from coding_engine.services.metrics import metrics_section
+            lines.extend(metrics_section(run, tasks, run_dir))
+            lines.extend(section(run, tasks, run_dir))
         lines.extend(self._plan_section(run_dir))
         lines.extend(self._git_section(run_dir))
         lines.extend(self._audit_section(run_dir))
@@ -48,6 +54,7 @@ class ReportService:
                     f"- Task ID: {task.id}",
                     f"- 来源任务 {task.source_task_id}" if task.source_task_id else "",
                     f"- Status: {task.status}",
+                    f"- 验收等级 {grade(task.status, task.review_findings or [])}",
                     f"- Review: {task.review_status or ''}",
                     f"- Review Summary: {self._summary(task.review_summary)}",
                     f"- Review Findings: {self._summary(json.dumps(redact_data(task.review_findings or []), ensure_ascii=False))}",

@@ -43,6 +43,8 @@ def inspect_environment(target: Path, executor: str | None, commands: list[str],
 
     if executor:
         tool(executor, settings.codex_command if executor == "codex" else settings.claude_command)
+    from coding_engine.services.project import working_dir
+    target = working_dir(target, "npm")
     package = read_package(target)
     if (target / "package.json").exists() and not package:
         add("manifest", "error", "无法解析项目 package.json，请检查文件内容和路径。")

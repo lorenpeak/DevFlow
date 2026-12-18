@@ -44,6 +44,9 @@ from coding_engine.services.acceptance import project_prompt, with_project_tests
 from coding_engine.services.diagnostics import diagnose, explain_failure
 from coding_engine.services.preflight import inspect_environment
 from coding_engine.services.task_context import task_memory
+from coding_engine.services.retrieval import compose, history
+from coding_engine.services.traceability import features, linked
+from coding_engine.services.repair import repair_evidence
 from coding_engine.services.planning_service import PlanningService
 from coding_engine.services.progress_service import ProgressService
 from coding_engine.services.report_service import ReportService
@@ -460,15 +463,24 @@ class RunService:
                     progress.emit("PREFLIGHT_FAILED", reason, task_id=task.id)
                     progress.emit("TASK_FINISHED", task.status, task_id=task.id)
                     continue
-            memory = task_memory(project_memory, coding_task, settings.task_context_max_chars)
             if self.trace:
+                prior = history(session, run) if settings.coding_retrieval else []
+                memory, selection = compose(project_memory, coding_task, target, prior,
+                                            settings.task_context_max_chars, settings.task_context_max_tokens,
+                                            settings.coding_retrieval)
                 instructions = project_prompt(coding_task)
+                mapping = linked(coding_task, features(run.requirement or ""))
+                if mapping:
+                    instructions += "\n在对应业务测试名中使用 REQ_001 形式的编号，测试实际行为。对应需求：" + str(mapping)[:1200]
                 if instructions:
                     coding_task = coding_task.model_copy(update={"description": coding_task.description + "\n" + instructions})
                 progress.emit("CONTEXT_SELECTED", f"已选取 {len(memory)} / {len(project_memory)} 字符",
-                              task_id=task.id, payload={"chars": len(memory), "total_chars": len(project_memory)})
+                              task_id=task.id, payload=selection)
+            else:
+                memory = task_memory(project_memory, coding_task, settings.task_context_max_chars)
             # Individual attempts keep separate logs and retry feedback.
             attempt_history: list[dict] = []
+            previous_signature = None
             retry_feedback: RetryFeedback | None = None
 
             for attempt in range(1, self.max_task_attempts + 1):
@@ -530,6 +542,15 @@ class RunService:
                 passed = review.status == ReviewStatus.PASSED.value
                 finding = explain_failure(result, review, self._read_log_excerpt(attempt_dir / "verification.log", 4000),
                                           run.executor_type)
+                if self.trace and not passed and result.success and not finding:
+                    finding = repair_evidence(self._read_log_excerpt(attempt_dir / "verification.log", 4000),
+                                              previous_signature)
+                    previous_signature = finding["signature"] if finding else None
+                    if finding:
+                        review.findings.insert(0, finding)
+                        review.summary += " " + finding["message"]
+                else:
+                    previous_signature = None
                 if finding:
                     progress.emit("FAILURE_DIAGNOSED", finding["message"], task_id=task.id, payload=finding)
                 retry = attempt < self.max_task_attempts and (not finding or finding["retryable"])

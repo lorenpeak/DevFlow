@@ -16,11 +16,13 @@ FastAPI 后台任务直接调用 `RunService`。React 工作台通过 SSE 展示
 
 ## 核心实现
 
+[编码验收与离线评测](docs/coding-quality.md) 介绍多技术栈验收、需求追踪矩阵、项目源码检索和运行统计。无需模型密钥即可在 `backend/` 中运行 `python -m coding_evaluation` 复现规划器对照实验。
+
 | 关注点 | 处理方式 | 源码 |
 | --- | --- | --- |
 | 需求变更后如何避免使用旧文档？ | PRD 初稿评审未通过时最多自动改写一轮。启动编码时核对基线和文档依赖，拦截过期产物，保存版本与正文哈希。 | [文档评审](backend/services/document_service.py) · [输入校验](backend/services/coding_inputs.py) |
 | 任务失败后从哪里继续？ | 规则或 LLM 生成串行计划。Run 和 Task 分别跟踪状态，只有当前任务会自动重试。 | [规划器](backend/coding_engine/planners/) · [状态机](backend/coding_engine/domain/state_machine.py) · [恢复逻辑](backend/services/coding_resume.py) |
-| 如何避免测试全跳过却验收通过？ | 标准模式下，若 `node --test` 输出的通过数为 0，即使退出码为 0 也判失败。未配置验证命令时仅做基础检查。 | [命令验收](backend/coding_engine/reviewers/command.py) · [质量测试](backend/tests/test_coding_quality.py) |
+| 如何避免测试全跳过却验收通过？ | 标准模式下，若 `node --test` 或 `npm test` 的可识别摘要显示通过数为 0，即使退出码为 0 也判失败。未配置验证命令时仅做基础检查。 | [命令验收](backend/coding_engine/reviewers/command.py) · [质量测试](backend/tests/test_coding_quality.py) |
 | 刷新页面会丢进度吗？ | 服务端先订阅事件，再发送任务快照和最近 300 条事件。后续按序号推送，发现缺口时从 `events.jsonl` 补齐。 | [SSE 接口](backend/api/coding_runs.py) · [执行面板](frontend/src/components/v2/CodingStage.tsx) |
 
 ## 本机启动
@@ -96,6 +98,7 @@ npm run dev
       attempt-<n>/executor.log    执行输出
       attempt-<n>/verification.log
     git_before.json / git_after.json
+    coverage.json / metrics.json  具名需求测试证据与本地执行统计
     report.md / artifacts.json    验收报告及文件校验清单
 ```
 

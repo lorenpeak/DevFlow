@@ -64,7 +64,7 @@ def bind_context(directory: Path, previous: str, requirement: str, trace: dict, 
 def seal_artifacts(directory: Path, trace: dict) -> dict:
     """Index the completed run by relative path and digest, including all retry attempts."""
     paths = [directory / name for name in (
-        "source.json", "input.md", "memory.md", "plan.json", "events.jsonl", "report.md",
+        "metrics.json", "coverage.json", "source.json", "input.md", "memory.md", "plan.json", "events.jsonl", "report.md",
         "git_before.json", "git_after.json", "git_commit.json",
     )]
     for pattern in ("tasks/*/attempts.json", "tasks/*/preflight.json", "tasks/*/attempt-*/executor.log",

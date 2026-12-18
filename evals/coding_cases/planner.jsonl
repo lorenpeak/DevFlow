@@ -1,0 +1,20 @@
+{"id":"plan-1","name":"中文 React","query":"使用React开发","expected":["npm"],"files":[]}
+{"id":"plan-2","name":"Vue组件","query":"Vue","expected":["npm"],"files":[]}
+{"id":"plan-3","name":"TypeScript","query":"TypeScript + Vite","expected":["npm"],"files":[]}
+{"id":"plan-4","name":"Next","query":"Next.js","expected":["npm"],"files":[]}
+{"id":"plan-5","name":"FastAPI","query":"使用FastAPI开发","expected":["python"],"files":[]}
+{"id":"plan-6","name":"Flask","query":"Flask CRUD","expected":["python"],"files":[]}
+{"id":"plan-7","name":"Django","query":"使用 Django","expected":["python"],"files":[]}
+{"id":"plan-8","name":"Gin","query":"Go + Gin","expected":["go"],"files":[]}
+{"id":"plan-9","name":"Rust","query":"Rust API","expected":["cargo"],"files":[]}
+{"id":"plan-10","name":"全栈一","query":"React + FastAPI","expected":["npm","python"],"files":[]}
+{"id":"plan-11","name":"全栈二","query":"Vue与Django","expected":["npm","python"],"files":[]}
+{"id":"plan-12","name":"全栈三","query":"Next.js + Flask","expected":["npm","python"],"files":[]}
+{"id":"plan-13","name":"全栈四","query":"Vite + Go","expected":["npm","go"],"files":[]}
+{"id":"plan-14","name":"全栈五","query":"React + Rust","expected":["npm","cargo"],"files":[]}
+{"id":"plan-15","name":"中文 Node","query":"使用Node.js开发","expected":["npm"],"files":[]}
+{"id":"plan-16","name":"更新前端","query":"修改页面","expected":["npm"],"files":["frontend/package.json"]}
+{"id":"plan-17","name":"更新后端","query":"修改接口","expected":["go"],"files":["backend/go.mod"]}
+{"id":"plan-18","name":"更新全栈","query":"修改登录","expected":["npm","python"],"files":["frontend/package.json","backend/requirements.txt"]}
+{"id":"plan-19","name":"更新Rust","query":"修复接口","expected":["cargo"],"files":["Cargo.toml"]}
+{"id":"plan-20","name":"更新Python","query":"修复业务逻辑","expected":["python"],"files":["pyproject.toml"]}

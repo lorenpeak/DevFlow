@@ -96,6 +96,15 @@ export default function CodingConsole({ run, report, connection, controls, selec
             <span className="text-xs text-slate-500" title={run.source_revision}>{versions(run)}</span>
           </div>
           <p className="mt-1.5 break-all font-mono text-xs text-slate-500">{run.path}</p>
+          {report?.metrics?.coding_tasks != null && (
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+              {report.metrics.seconds != null && <span>耗时 {report.metrics.seconds} 秒</span>}
+              {!!report.metrics.coding_tasks && <span>首次通过 {report.metrics.first_pass}/{report.metrics.coding_tasks}</span>}
+              {!!report.metrics.retried && <span>重试恢复 {report.metrics.recovered}/{report.metrics.retried}</span>}
+              {!!report.coverage?.total && <span>具名测试证据 {report.coverage.verified}/{report.coverage.total}</span>}
+              {!!report.metrics.context_tokens_estimate && <span>上下文约 {report.metrics.context_tokens_estimate} tokens</span>}
+            </div>
+          )}
         </div>
         <div className="text-right text-xs text-slate-500">
           <p className="font-mono text-slate-700">{run.resume_action === 'recheck' ? '仅复验' : run.parent_run_id ? '按原计划续跑' : run.mode} · {run.planner} · {run.strategy} · {run.executor}</p>
@@ -129,6 +138,12 @@ export default function CodingConsole({ run, report, connection, controls, selec
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2 pl-5 text-xs text-slate-500">
                     <Badge status={item.status} />
+                    {item.status === 'PASSED' && item.verification_level && (
+                      <span className={item.verification_level === 'VERIFIED' ? 'text-emerald-700' : 'text-amber-700'}>
+                        {({ VERIFIED: '有测试通过', BUILD_ONLY: '仅构建', COMMAND_ONLY: '命令通过，测试数未知',
+                          BASIC_ONLY: '仅基础检查', FAILED: '', NOT_RUN: '', INHERITED: '' })[item.verification_level]}
+                      </span>
+                    )}
                     {item.source_task_id && !item.attempts && item.status === 'PASSED' ? '已沿用'
                       : item.order_index === run.start_index && run.resume_action?.startsWith('recheck')
                         ? '独立复验' : '重试 ' + item.retries + ' 次'}

@@ -21,6 +21,8 @@ class Settings(BaseSettings):
     hard_max_tasks: int = HARD_MAX_TASKS
     max_task_attempts: int = 2
     retry_feedback_max_chars: int = 10000
+    task_context_max_tokens: int = Field(default=8000, ge=1024, le=100000)
+    coding_retrieval: bool = True
     task_context_max_chars: int = Field(default=10000, ge=1024, le=100000)
     llm_provider: str = "openai"
     openai_api_key: str | None = None

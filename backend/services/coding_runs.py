@@ -218,6 +218,8 @@ def snapshot(run_id: str) -> dict:
             task = dict(row)
             for key in ("verification_commands", "scope", "acceptance_criteria", "review_findings"):
                 task[key] = json.loads(task[key])
+            from coding_engine.reviewers.counts import grade
+            task["verification_level"] = grade(task["status"], task["review_findings"] or [])
             task["retries"] = max(0, task["attempts"] - 1)
             task["verification_summary"] = ""
             _attempt_info(directory, task, result["executor"])
@@ -310,6 +312,7 @@ def report(run_id: str) -> dict:
         logs.append({"task_id": task["id"], "title": task["title"], "status": task["status"],
                      "attempts": attempts, "preflight": task.get("preflight"), "source_task_id": task.get("source_task_id"),
                      "inherited": _inherited_verification(run, task, checkpoints)})
-    return {"run_id": run_id, "report": body, "verification_logs": logs, "git": run["git"],
+    return {"run_id": run_id, "coverage": _read_object(directory, "coverage.json"),
+            "metrics": _read_object(directory, "metrics.json"), "report": body, "verification_logs": logs, "git": run["git"],
             "source_revision": run["source_revision"],
             "artifacts": _read_object(directory, "artifacts.json")}

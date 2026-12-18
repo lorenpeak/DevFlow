@@ -10,6 +10,8 @@ def with_project_tests(task: CodingTask, target: Path, *, final: bool, recheck: 
     if ("npm run build" not in checks or {"npm test", "npm run test", "node --test"}.intersection(checks)
             or any(c.startswith("node --test ") for c in checks)):
         return task
+    from coding_engine.services.project import working_dir
+    target = working_dir(target, "npm")
     package = read_package(target)
     scripts = package.get("scripts") or {}
     if not isinstance(scripts, dict):

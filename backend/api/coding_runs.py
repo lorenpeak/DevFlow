@@ -49,7 +49,8 @@ def preflight(session_id: str, request: CodingRequest):
     if not state["ready"] or request.expected_revision and request.expected_revision != state["source_revision"]:
         raise HTTPException(409, "请核对当前文档版本后再预检")
     from coding_engine.planners.simple import SimplePlanner
-    commands = ["npm run build"] if SimplePlanner.uses_npm(docs["requirement"]) else []
+    from coding_engine.services.project import commands_for
+    commands = commands_for(docs["requirement"], target if request.mode == "update" else None, SimplePlanner.uses_npm(docs["requirement"]))
     return inspect_environment(target, request.executor, commands, probe_network=True)
 
 

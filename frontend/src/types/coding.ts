@@ -32,6 +32,7 @@ export type RunInfo = CodingConfig & Source & {
 };
 export type History = { runs: RunInfo[]; readiness: Source & { ready: boolean; issues: string[] } };
 export type CodingTask = {
+  verification_level?: 'VERIFIED' | 'BUILD_ONLY' | 'COMMAND_ONLY' | 'BASIC_ONLY' | 'NOT_RUN' | 'FAILED' | 'INHERITED';
   id: string;
   source_task_id?: string;
   verification_commands?: string[];
@@ -76,6 +77,9 @@ export type CodingFrame =
   | ({ type: 'progress' } & Progress);
 export type CodingReport = {
   report: string;
+  coverage?: { total?: number; verified?: number };
+  metrics?: { seconds?: number | null; coding_tasks?: number; first_pass?: number; retried?: number;
+    recovered?: number; context_tokens_estimate?: number };
   verification_logs: {
     task_id: string;
     title: string;

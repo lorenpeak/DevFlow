@@ -139,6 +139,14 @@ def test_success_review_retry_and_history(client, workspace):
             "EXECUTOR_OUTPUT", "REVIEW_FINISHED", "VERIFICATION_OUTPUT", "RUN_FINISHED"} <= {e["event_type"] for e in events}
     report = client.get(f"/api/coding-runs/{rid}/report").json()
     assert sid in report["report"]
+    assert "metrics.json" in report["artifacts"]["sha256"]
+    assert {s["phase"] for s in report["metrics"]["spans"]} == {"planner", "executor", "reviewer"}
+    assert report["metrics"]["recovered"] == 1 and report["metrics"]["first_pass"] == 0
+    assert report["metrics"]["cost"] is None and report["metrics"]["context_tokens_estimate"] > 0
+    assert "coverage.json" in report["artifacts"]["sha256"]
+    assert report["coverage"]["verified"] == 0
+    assert run["tasks"][0]["verification_level"] == "VERIFIED"
+    assert mock.calls[1][1].retry_feedback.review_findings
     first, second = report["verification_logs"][0]["attempts"]
     assert "1 failed" in first["content"] and "1 passed" in second["content"]
     manifest = report["artifacts"]
@@ -289,3 +297,19 @@ def test_route_guards(client, workspace):
     assert client.post("/api/jobs", json={"session_id": sid, "artifact": "coding", "payload": {}}).status_code == 400
     assert client.get("/api/coding-runs/unknown").status_code == 404
     assert not path.exists()
+
+
+def test_repeated_assertion_stops_before_fourth_attempt(client, workspace, monkeypatch):
+    sid, path, mock = workspace
+
+    def fail_assertion(task, context, on_output=None):
+        Path(context.path, "test_contract.py").write_text("def test_contract(): assert 422 == 200")
+        return ExecutionResult(success=True, exit_code=0, summary="done")
+
+    monkeypatch.setattr(mock, "execute", fail_assertion)
+    response = client.post(f"/api/sessions/{sid}/coding-runs",
+                           json={"path": str(path), "max_attempts": 4, "max_tasks": 2})
+    run = wait_for_job(client, response.json()["run_id"])
+    assert [t["status"] for t in run["tasks"]] == ["FAILED", "SKIPPED"]
+    assert run["tasks"][0]["attempts"] == 2
+    assert "连续两次" in run["tasks"][0]["review_summary"]
