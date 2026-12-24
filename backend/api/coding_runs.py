@@ -1,14 +1,16 @@
 """DevFlow coding API. Only the validated session endpoint may create coding jobs."""
 import asyncio
 import json
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from core.config import settings
 from coding_engine.services.preflight import inspect_environment
 from services.coding_inputs import CodingRequest, reserve_job, validate_target
 from services.coding_resume import ResumeRequest, reserve_resume
+from services.coding_submission import Submission, Replayed
 from services.coding_runs import TERMINAL, coding_job, directory_for, journal, list_runs, report, snapshot
 from services.job_bus import subscribe, unsubscribe
 from services.job_runner import schedule_job
@@ -26,10 +28,37 @@ async def local_only(request: Request) -> None:
 router = APIRouter(prefix="/api", tags=["coding"], dependencies=[Depends(local_only)])
 
 
+RequestKey = Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128,
+                                           pattern=r"^[a-zA-Z0-9._:-]+$")]
+_submissions: set[asyncio.Task] = set()
+
+
+async def _submit(reserve, owner, request, key, *, parent=None):
+    submission = Submission.identify(key, request, parent) if key else None
+
+    async def commit_and_schedule():
+        try:
+            job_id = await asyncio.to_thread(reserve, owner, request, submission)
+        except Replayed as replay:
+            return replay.job_id
+        schedule_job(job_id, "coding")
+        return job_id
+
+    # Client cancellation cannot stop a worker thread after it commits. Keep
+    # scheduling in the same shielded task, even if no client awaits its result.
+    task = asyncio.create_task(commit_and_schedule())
+    _submissions.add(task)
+    task.add_done_callback(_submissions.discard)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError:
+        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
+        raise
+
+
 @router.post("/sessions/{session_id}/coding-runs", status_code=202)
-async def start_run(session_id: str, request: CodingRequest):
-    run_id = await asyncio.to_thread(reserve_job, session_id, request)
-    schedule_job(run_id, "coding")
+async def start_run(session_id: str, request: CodingRequest, key: RequestKey = None):
+    run_id = await _submit(reserve_job, session_id, request, key)
     return {"job_id": run_id, "run_id": run_id, "status": "PENDING"}
 
 
@@ -45,6 +74,7 @@ def preflight(session_id: str, request: CodingRequest):
 
     target = validate_target(request.path, request.mode)
     with get_connection() as conn:
+        conn.execute("BEGIN")
         state, docs = resolve_documents(conn, session_id)
     if not state["ready"] or request.expected_revision and request.expected_revision != state["source_revision"]:
         raise HTTPException(409, "请核对当前文档版本后再预检")
@@ -55,9 +85,8 @@ def preflight(session_id: str, request: CodingRequest):
 
 
 @router.post("/coding-runs/{run_id}/resume", status_code=202)
-async def resume_run(run_id: str, request: ResumeRequest):
-    job_id = await asyncio.to_thread(reserve_resume, run_id, request)
-    schedule_job(job_id, "coding")
+async def resume_run(run_id: str, request: ResumeRequest, key: RequestKey = None):
+    job_id = await _submit(reserve_resume, run_id, request, key, parent=run_id)
     return {"job_id": job_id, "run_id": job_id, "parent_run_id": run_id, "status": "PENDING"}
 
 

@@ -59,20 +59,19 @@ class JobConflictError(Exception):
 
 
 def get_conflicting_running_job(session_id: str, artifact: str) -> Optional[Dict[str, Any]]:
-    group = CONFLICT_GROUPS.get(artifact, {artifact})
     with get_connection() as conn:
-        rows = conn.execute(
-            """
-            SELECT * FROM generation_jobs
-            WHERE session_id = ? AND status IN ('pending', 'running')
-            ORDER BY created_at DESC
-            """,
-            (session_id,),
-        ).fetchall()
-    for row in rows:
-        if row["artifact"] in group:
-            return _row_to_job(row)
-    return None
+        return _conflict(conn, session_id, artifact)
+
+
+def _conflict(conn, session_id: str, artifact: str) -> Optional[Dict[str, Any]]:
+    group = CONFLICT_GROUPS.get(artifact, {artifact})
+    slots = ",".join("?" for _ in group)
+    row = conn.execute(f"""
+        SELECT * FROM generation_jobs
+        WHERE session_id = ? AND status IN ('pending', 'running') AND artifact IN ({slots})
+        ORDER BY created_at DESC LIMIT 1
+    """, (session_id, *group)).fetchone()
+    return _row_to_job(row) if row else None
 
 
 def get_running_job(session_id: str, artifact: str) -> Optional[Dict[str, Any]]:
@@ -92,11 +91,12 @@ def create_job(session_id: str, artifact: str, payload: dict) -> str:
     if artifact not in VALID_ARTIFACTS:
         raise ValueError(f"Unsupported artifact: {artifact}")
 
-    existing = get_conflicting_running_job(session_id, artifact)
-    if existing:
-        raise JobConflictError(existing["id"])
-
+    # Check and insert under one write lock, including generate/optimize pairs.
     with get_connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = _conflict(conn, session_id, artifact)
+        if existing:
+            raise JobConflictError(existing["id"])
         job_id = insert_job(conn, session_id, artifact, payload)
         conn.commit()
     return job_id

@@ -143,6 +143,10 @@ def test_paused_source_change_rechecks_before_model(client, workspace, monkeypat
     changed = recover(client, paused, "continue")
     assert changed["status"] == "FAILED"
     assert changed["tasks"][0]["status"] == "FAILED"
+    latest = client.get(f"/api/sessions/{original['session_id']}/coding-runs").json()["runs"][0]
+    for item in (changed, latest):
+        assert item["start_index"] == 1
+        assert item["resume_action"] == "recheck_and_resume"
     assert not mock.calls
 
 

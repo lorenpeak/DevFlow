@@ -57,6 +57,7 @@ def measure(run, tasks, directory: Path):
                 if kind == "CONTEXT_SELECTED" and type(data.get("estimated_tokens")) is int:
                     row["context_tokens_estimate"] = data["estimated_tokens"]
                     row["sources"] = data.get("sources", [])
+                    row["history_enabled"] = data.get("history_enabled")
                 elif kind == "FAILURE_DIAGNOSED":
                     row["failures"].append(str(data.get("code", "unknown"))[:64])
                 elif kind == "TASK_ATTEMPT_STARTED" and data.get("kind") == "recheck":

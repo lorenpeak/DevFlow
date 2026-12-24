@@ -466,6 +466,10 @@ async def run_coding_job(job_id: str) -> None:
             recovery = recovery.model_copy(update={"start_index": recovery.start_index - 1,
                                                    "action": "recheck_and_resume"})
 
+        if recovery:
+            proof["effective_recovery"] = recovery.summary()
+            update_job(job_id, result_json=json.dumps(proof))
+
         def relay(event):
             if event.event_type == "PLAN_CREATED":
                 plan = run_dir(target, job_id) / "plan.json"

@@ -12,6 +12,7 @@ from coding_engine.utils.redaction import redact_text
 from db.database import get_connection
 from services.coding_inputs import check_available, resolve_documents, validate_target
 from services.coding_runs import _inside, coding_job, directory_for, snapshot
+from services.coding_submission import Replayed, Submission
 from services.job_service import insert_job
 
 
@@ -97,16 +98,24 @@ def _checkpoint(job: dict, payload: dict, request: ResumeRequest) -> RecoveryPla
     )
 
 
-def reserve_resume(run_id: str, request: ResumeRequest) -> str:
+def reserve_resume(run_id: str, request: ResumeRequest, submission: Submission | None = None) -> str:
     job = coding_job(run_id)
+    sid = job["session_id"]
+    # A replay must also work after the original project has moved. Keep the
+    # expensive plan validation outside the write lock, then recheck for races.
+    if submission:
+        with get_connection() as conn:
+            if previous := submission.lookup(conn, sid):
+                raise Replayed(previous)
     payload = json.loads(job["payload_json"])
     target = validate_target(payload["path"], "update")
     if target != Path(payload["path"]):
         raise HTTPException(409, "项目路径已经变化，请核对目标目录")
-    sid = job["session_id"]
     recovery = _checkpoint(job, payload, request)
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if submission and (previous := submission.lookup(conn, sid)):
+            raise Replayed(previous)
         state, frozen = resolve_documents(conn, sid)
         if (state["issues"] or request.expected_revision != state["source_revision"]
                 or frozen["trace"] != payload["trace"] or frozen["sources"] != payload["sources"]):
@@ -126,5 +135,7 @@ def reserve_resume(run_id: str, request: ResumeRequest) -> str:
             "requirement": redact_text(payload["requirement"]), "recovery": recovery.model_dump(),
         }
         job_id = insert_job(conn, sid, "coding", new_payload)
+        if submission:
+            submission.record(conn, sid, job_id)
         conn.commit()
     return job_id

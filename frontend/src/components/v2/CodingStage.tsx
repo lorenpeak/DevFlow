@@ -88,7 +88,10 @@ export default function CodingStage({ sessionId, onBack }: { sessionId: string; 
       reload();
     }
   };
-  const latest = history?.runs.find(r => r.path === run?.path);
+  // Only a newer committed plan replaces this checkpoint. An aborted
+  // preflight has no plan and must not hide recovery of the previous run.
+  const position = history?.runs.findIndex(r => r.id === run?.id) ?? -1;
+  const latest = history?.runs.find((r, i) => i < position && r.path === run?.path && r.plan_pinned);
   const submit = async () => {
     if (busy || !ready?.ready) return;
     setError('');

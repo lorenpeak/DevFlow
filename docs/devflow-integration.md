@@ -32,9 +32,39 @@ FastAPI 按请求选择引擎实例、Planner 和 Executor。Typer 仍可用于�
 ### 版本检查
 
 - 在一个 SQLite 写事务内完成校验、并发检查和 Job 创建。读取权威文档版本与保存的会话基线，核对接口文档引用的 PRD，以及提示词引用的 PRD 和接口文档。
-- 自动保存可能保持版本号不变。新生成的依赖同时记录生成开始时的版本引用与输入正文哈希。旧记录可使用原生成 Job 的输入复核。只有版本引用的旧记录按其已有依赖信息校验，缺少依赖记录时提示重新生成。
+- 自动保存可能保持版本号不变。新生成的依赖同时记录生成开始时的版本引用与输入正文哈希。旧记录可使用原生成 Job 的输入复核。如果旧记录只有版本引用，且无法从原生成 Job 核对正文，则在预检和提交时拦截，提示重新生成对应产物。原文档和历史 Run 均保留。
 - 表单提交 `expected_revision`，用于拦截打开表单后发生的版本变化。服务端始终自行读取三份正文。只有与当前 PRD 正文对应的生成摘要可作为结构化摘要，否则截取当前 PRD 的开头，同时提供完整 PRD。
 - 产物目录按 Run ID 隔离。`source.json` 保存各上游版本 ID 和内容哈希。`artifacts.json` 在结束后列出本次物料的相对路径和 SHA-256，可核对每次尝试的日志。
+
+## 从提交到恢复
+
+```mermaid
+sequenceDiagram
+    participant UI as 浏览器
+    participant API as FastAPI
+    participant DB as 会话 SQLite
+    participant Engine as RunService
+    participant Project as 项目 SQLite 与日志
+    UI->>API: 启动或恢复，携带提交标识
+    API->>DB: 开启写事务，检查会话内的提交记录
+    alt 同一请求重放
+        DB-->>API: 原有 Run ID
+    else 首次提交
+        API->>DB: 核对文档与目录，原子保存 Job 和提交记录
+        API->>Engine: 调度一次后台作业
+    end
+    API-->>UI: 202 与 Run ID，不等待编码完成
+    UI->>API: 订阅 SSE
+    Engine->>Project: 逐项提交验收状态和事件
+    Engine->>DB: 回填运行结果与实际复验起点
+    API-->>UI: 运行快照与增量事件
+```
+
+- 启动和恢复支持可选的 `Idempotency-Key` 请求头。每次用户新操作生成新标识，同一操作丢失响应时用原标识重发。允许 1 到 128 个英文字母、数字或 `._:-` 字符。工作台会合并在途的相同提交，网络错误时自动重试一次，HTTP 拒绝不会触发重试。
+- 提交标识的作用域是会话。已接受请求使用相同标识和相同参数时返回原始受理响应，即使 Job 已结束，也不会再次执行。相同标识改参数或改父 Run 返回 409。以详情或 SSE 为准获取最新状态。未提供标识的旧客户端仍有在途互斥，终态之后重新提交会创建新任务。
+- 同一会话或重叠目录的其他编码请求仍受互斥检查。文档生成和优化也在一个写事务内检查相同文档的冲突并插入 Job。提交与调度不随浏览器断开而取消，进程重启则按持久化状态对账。
+- 单 worker 启动时，若任务序列完整且最后一次验收已经提交，恢复已完成的 Run。独立复验有明确的通过记录、后续任务还未开始时恢复为 `PAUSED`。无法核实的中断任务仍按失败处理，保留已通过项，不自动执行模型。缺失工作区指纹的暂停记录会在继续时重验上一步。
+- 重新连接时完整但缺换行的末条事件也计入序号，截断的 JSON 保留在磁盘但不投递。暂停后源码发生变化时，历史、快照和实时事件均以实际复验起点为准。
 
 ## 编码 API
 
@@ -96,9 +126,9 @@ FastAPI 按请求选择引擎实例、Planner 和 Executor。Typer 仍可用于�
 
 ## 测试位置
 
+- [提交一致性测试](../backend/tests/test_coding_submission.py)覆盖八路并发、终态重放、请求取消、旧文档内容核对与历史检索开关。
 - [复验与续跑测试](../backend/tests/test_coding_resume.py)覆盖失败、跳过、仅验收、自动续跑、快照重连、物料完整性和旧计划兼容。
 - [诊断与质量测试](../backend/tests/test_coding_quality.py)覆盖工具和网络故障分类、预检、上下文选取、任务分组和 Node 验收。
-
 - [Web 集成测试](../backend/tests/test_coding_runs.py)覆盖五个 API、冻结输入、验收失败后的修复、重试耗尽、跳过、并发冲突和 SSE。
 - [重启与迁移测试](../backend/tests/test_coding_recovery.py)覆盖中断状态持久化、已完成事务回写、等待执行的 Job 和旧版项目数据库。
 - [原 Coding-Harness 回归](../backend/tests/coding_engine_tests)覆盖 Planner、CLI 适配器、状态机、Git 行为、错误收敛和上下文注入。上游测试仍在 `backend/tests/`。

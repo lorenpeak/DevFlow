@@ -6,6 +6,7 @@ import re
 import sqlite3
 
 from sqlalchemy import select
+from sqlalchemy.orm import load_only
 
 from coding_engine.models.run import Run
 from coding_engine.models.task import Task
@@ -54,15 +55,39 @@ def sources(root: Path):
                 continue
 
 
+def _history_excerpt(task):
+    """Use only plan hints and explicitly passing checks. Never ingest old logs."""
+    paths = []
+    for entry in task.scope or []:
+        path = str(entry).replace("\\", "/")
+        if (re.fullmatch(r"[\w./-]{1,96}", path) and not path.startswith("/")
+                and not SENSITIVE.search(path) and not any(p.startswith(".") for p in path.split("/"))):
+            paths.append(redact_text(path))
+    evidence = set()
+    for item in task.review_findings or []:
+        if (isinstance(item, dict) and item.get("kind") == "verification_command"
+                and item.get("status") == "PASSED" and item.get("exit_code") == 0
+                and type(item.get("passed_tests")) is int and item["passed_tests"] > 0):
+            evidence.update(key for key in (item.get("requirement_ids") or [])
+                            if isinstance(key, str) and re.fullmatch(r"REQ-\d{3,8}", key))
+    text = redact_text(task.title).partition("\n")[0][:80]
+    if evidence:
+        text += " · 通过 " + ", ".join(sorted(evidence)[:5])
+    if paths:
+        text += " · 计划范围 " + ", ".join(paths[:4])
+    return text[:240]
+
+
 def history(session, run):
     if not run.session_id or not run.source_revision:
         return []
-    query = select(Task).join(Run, Run.id == Task.run_id).where(
+    query = select(Task).options(load_only(
+        Task.run_id, Task.order_index, Task.title, Task.scope, Task.review_findings,
+    )).join(Run, Run.id == Task.run_id).where(
         Run.session_id == run.session_id, Run.source_revision == run.source_revision,
         Run.id != run.id, Task.status == "PASSED", Task.attempts > 0,
-    ).order_by(Task.finished_at.desc()).limit(20)
-    return [(f"历史 {t.run_id[:8]}/{t.order_index}",
-             redact_text(f"{t.title} · {t.attempts} 次尝试 · {t.review_summary or ''}")[:240])
+    ).order_by(Task.finished_at.desc(), Task.id).limit(80)
+    return [(f"历史 {t.run_id[:8]}/{t.order_index}", _history_excerpt(t))
             for t in session.scalars(query)]
 
 

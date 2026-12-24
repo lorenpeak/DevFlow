@@ -9,6 +9,7 @@ from coding_engine.planners.base import Planner
 from coding_engine.schemas.plan import Plan
 from coding_engine.schemas.run import AuditReport
 from coding_engine.schemas.task import CodingTask
+from coding_engine.services.traceability import features as frozen_features
 from coding_engine.utils.id_generator import generate_uuid
 
 
@@ -52,6 +53,11 @@ class SimplePlanner(Planner):
             # The complete versioned input is already in project memory.
             for task in planned:
                 task["description"] = task["description"].replace(source_summary, "项目约束中的已确认需求")
+                if command == "update" and task["title"] == "按需求完成最小代码修改":
+                    # Retain feature words for retrieval after removing the full delivery pack.
+                    names = list(frozen_features(source_summary).values())[:6]
+                    if names:
+                        task["description"] += "。功能索引：" + "、".join(f"“{name[:60]}”" for name in names)
             if command == "create" and len(planned) > max_tasks and max_tasks >= 3:
                 # Keep the scaffold and final checks separate. Distribute adjacent
                 # features evenly instead of putting every overflow item at the end.

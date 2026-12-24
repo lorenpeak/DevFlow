@@ -1,18 +1,27 @@
 """Cover the gap between committing project state and completing the central job."""
+import asyncio
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
 from coding_engine.core.paths import db_path, run_dir
 from coding_engine.db.session import create_session_factory, open_existing_session_factory
+from coding_engine.executors.factory import ExecutorFactory
 from coding_engine.models.run import Run
 from coding_engine.models.task import Task
 from coding_engine.services.progress_service import ProgressService
 from db import database
 from services.coding_inputs import CodingRequest, reserve_job
+from services.coding_recovery import _committed_outcome
+from services.coding_resume import ResumeRequest, reserve_resume
 from services.coding_runs import coding_job, journal, report, snapshot
+from services.job_runner import run_coding_job
 from services.job_service import update_job
-from tests.test_coding_runs import seed
+from tests.test_coding_runs import MockExecutor, seed, workspace  # noqa: F401
 
 
 @pytest.fixture
@@ -59,6 +68,7 @@ def test_restart_reconciles_project_and_job(prepared, complete):
     if complete:
         assert after["status"] == "SUCCESS" and after["job_status"] == "completed"
         assert [t["status"] for t in after["tasks"]] == ["PASSED"]
+        assert journal(directory)[-1]["event_type"] == "RUN_FINISHED"
     else:
         assert after["status"] == "FAILED" and after["job_status"] == "failed"
         assert [t["status"] for t in after["tasks"]] == ["PASSED", "FAILED", "SKIPPED"]
@@ -73,6 +83,80 @@ def test_restart_reconciles_project_and_job(prepared, complete):
     assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
     database.init_db()
     assert journal(directory) == events
+
+
+def test_restart_after_complete_event_without_newline(prepared):
+    target, rid, payload = prepared
+    directory = persist_interrupted(target, rid, payload, complete=False)
+    path = directory / "events.jsonl"
+    path.write_bytes(path.read_bytes().rstrip(b"\r\n"))
+    database.init_db()
+    events = journal(directory)
+    assert events[1]["event_type"] == "REVIEW_STARTED"
+    assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
+
+
+def _interrupt_worker():
+    """Simulate an abrupt process exit without unwinding any error handlers."""
+    database.DB_PATH = Path(sys.argv[1])
+    database.DB_DIR = database.DB_PATH.parent
+    ExecutorFactory.create = staticmethod(lambda name: MockExecutor())
+    emit = ProgressService.emit
+
+    def interrupt(self, event_type, message, **kwargs):
+        if event_type == "REVIEW_FINISHED" and message == "PASSED":
+            os._exit(47)
+        return emit(self, event_type, message, **kwargs)
+
+    ProgressService.emit = interrupt
+    asyncio.run(run_coding_job(sys.argv[2]))
+
+
+@pytest.mark.parametrize("recheck", [False, True])
+def test_worker_exits_after_review_commit_before_run_commit(workspace, recheck):
+    sid, target, mock = workspace
+    rid = reserve_job(sid, CodingRequest(path=str(target), max_tasks=2 if recheck else 1, max_attempts=1))
+    if recheck:
+        mock.fail = True
+        asyncio.run(run_coding_job(rid))
+        failed = snapshot(rid)
+        (target / "test_ok.py").write_text("def test_ok(): assert True\n", encoding="utf8")
+        rid = reserve_resume(rid, ResumeRequest(action="recheck", task_id=failed["tasks"][0]["id"],
+                                                expected_revision=failed["source_revision"]))
+
+    worker = "from tests.test_coding_recovery import _interrupt_worker; _interrupt_worker()"
+    child = subprocess.run([sys.executable, "-B", "-c", worker, str(database.DB_PATH), rid],
+                           cwd=Path(__file__).resolve().parents[1], timeout=90)
+    assert child.returncode == 47
+    assert snapshot(rid)["status"] == "RUNNING"
+    database.init_db()
+    after = snapshot(rid)
+    expected = "PAUSED" if recheck else "SUCCESS"
+    assert after["status"] == expected and after["job_status"] == "completed"
+    assert [t["status"] for t in after["tasks"]] == (["PASSED", "PENDING"] if recheck else ["PASSED"])
+    assert after["current_task_id"] is None and not after["failed_task_ids"]
+    assert coding_job(rid)["result"]["passed_count"] == 1
+    assert f"Status: {expected}" in report(rid)["report"]
+    directory = run_dir(target, rid)
+    events = journal(directory)
+    assert events[-1]["event_type"] == ("RUN_PAUSED" if recheck else "RUN_FINISHED")
+    assert sum(e["event_type"] == "REPORT_CREATED" for e in events) == 1
+    manifest = (directory / "artifacts.json").read_bytes()
+    database.init_db()
+    assert journal(directory) == events and (directory / "artifacts.json").read_bytes() == manifest
+
+
+def test_recheck_cannot_settle_from_inheritance_or_incomplete_plan():
+    run = Run(status="RUNNING", total_tasks=2, resume_action="recheck", parent_run_id="old")
+    recovery = {"parent_run_id": "old", "action": "recheck", "start_index": 1}
+    first = Task(order_index=1, status="PASSED", review_status="PASSED", attempts=0)
+    tail = Task(order_index=2, status="PENDING", attempts=0)
+    assert _committed_outcome(run, [first, tail], recovery) is None
+    first.attempts = 1
+    first.review_findings = [{"kind": "verification_command", "status": "PASSED"}]
+    assert _committed_outcome(run, [first], recovery) is None
+    tail.order_index = 3
+    assert _committed_outcome(run, [first, tail], recovery) is None
 
 
 def test_restart_of_reserved_job_without_target_does_not_create_project(prepared):

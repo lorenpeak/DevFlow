@@ -13,6 +13,7 @@ from coding_engine.core.limits import HARD_MAX_TASKS, HARD_MAX_TASK_ATTEMPTS
 from coding_engine.utils.redaction import redact_text
 from db.database import get_connection
 from services.document_version_service import DOC_TYPE_TO_SESSION_FIELD
+from services.coding_submission import Replayed, Submission
 from services.job_service import insert_job
 
 LABELS = {"prd": "PRD", "api-docs": "接口文档", "prompts": "开发提示词"}
@@ -100,9 +101,11 @@ def resolve_documents(conn: sqlite3.Connection, session_id: str) -> tuple[dict, 
             issues.append("提示词生成时跳过了接口文档，请带上接口文档重新生成")
         elif not version_id and number is None:
             issues.append(f"{LABELS[child]}缺少{LABELS[parent]}依赖记录，请重新生成")
+        elif not fingerprint:
+            issues.append(f"{LABELS[child]}缺少可核对的{LABELS[parent]}正文记录，请重新生成")
         elif ((version_id is not None and version_id != upstream["id"])
               or (number is not None and number != upstream["version"])
-              or (fingerprint and fingerprint != _digest(docs[parent]["content"].strip()))):
+              or fingerprint != _digest(docs[parent]["content"].strip())):
             issues.append(f"{LABELS[child]}已过期，请基于当前{LABELS[parent]} v{upstream['version']} 重新生成")
 
     revision = _digest(json.dumps(sources, sort_keys=True))
@@ -172,9 +175,11 @@ def check_available(conn: sqlite3.Connection, session_id: str, target: Path) -> 
             raise HTTPException(409, "该项目目录已有编码任务正在执行")
 
 
-def reserve_job(session_id: str, request: CodingRequest) -> str:
+def reserve_job(session_id: str, request: CodingRequest, submission: Submission | None = None) -> str:
     with get_connection() as conn:
         conn.execute("BEGIN IMMEDIATE")
+        if submission and (previous := submission.lookup(conn, session_id)):
+            raise Replayed(previous)
         state, frozen = resolve_documents(conn, session_id)
         if state["issues"]:
             raise HTTPException(409, "；".join(state["issues"]))
@@ -187,5 +192,7 @@ def reserve_job(session_id: str, request: CodingRequest) -> str:
         check_available(conn, session_id, target)
         payload = {**request.model_dump(exclude={"expected_revision"}), "path": str(target), **frozen}
         job_id = insert_job(conn, session_id, "coding", payload)
+        if submission:
+            submission.record(conn, session_id, job_id)
         conn.commit()
         return job_id

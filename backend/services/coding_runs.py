@@ -34,11 +34,12 @@ def _summary(row) -> dict:
     status = {"pending": "PENDING", "running": "RUNNING", "failed": "FAILED", "completed": "SUCCESS"}
     if row["phase"] == "paused":
         status["completed"] = "PAUSED"
-    recovery = payload.get("recovery") or {}
+    proof = json.loads(row["result_json"] or "{}")
+    recovery = proof.get("effective_recovery") or payload.get("recovery") or {}
     return {
         "id": row["id"], "job_id": row["id"], **payload["trace"],
         "parent_run_id": recovery.get("parent_run_id"), "resume_action": recovery.get("action"),
-        "start_index": recovery.get("start_index"),
+        "start_index": recovery.get("start_index"), "plan_pinned": bool(proof.get("plan_sha256")),
         "status": "PLANNING" if row["status"] == "running" and row["phase"] == "planning" else status[row["status"]],
         "job_status": row["status"], "error_message": row["error"], "created_at": row["created_at"],
         **{k: payload[k] for k in ("path", "mode", "planner", "strategy", "executor", "max_tasks", "max_attempts")},
@@ -50,7 +51,7 @@ def list_runs(session_id: str) -> dict:
         conn.execute("BEGIN")
         readiness, _ = resolve_documents(conn, session_id)
         rows = conn.execute("""
-            SELECT id, status, phase, created_at, error, payload_json FROM generation_jobs
+            SELECT id, status, phase, created_at, error, payload_json, result_json FROM generation_jobs
             WHERE session_id=? AND artifact='coding' ORDER BY created_at DESC, rowid DESC
         """, (session_id,))
         return {"readiness": readiness, "runs": [_summary(row) for row in rows]}

@@ -11,7 +11,10 @@ from coding_engine.utils.text import truncate_text
 def _terms(task: CodingTask) -> set[str]:
     names = re.findall(r"“([^”]{2,60})”", task.description)
     text = " ".join([task.title.split("：", 1)[-1], *names])
-    if len(text) < 8:
+    if names and task.title == "按需求完成最小代码修改":
+        # Generic update titles are shared by unrelated runs. Query the feature names alone.
+        text = " ".join(names)
+    elif len(text) < 8:
         text += " " + task.description[:180]
     terms = set(re.findall(r"[a-zA-Z0-9_/-]{3,}|[\u4e00-\u9fff]{2,}", text.lower()))
     for word in tuple(terms):

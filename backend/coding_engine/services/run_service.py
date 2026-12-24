@@ -464,10 +464,12 @@ class RunService:
                     progress.emit("TASK_FINISHED", task.status, task_id=task.id)
                     continue
             if self.trace:
-                prior = history(session, run) if settings.coding_retrieval else []
+                include_history = settings.coding_retrieval and settings.coding_history_retrieval
+                prior = history(session, run) if include_history else []
                 memory, selection = compose(project_memory, coding_task, target, prior,
                                             settings.task_context_max_chars, settings.task_context_max_tokens,
                                             settings.coding_retrieval)
+                selection["history_enabled"] = include_history
                 instructions = project_prompt(coding_task)
                 mapping = linked(coding_task, features(run.requirement or ""))
                 if mapping:

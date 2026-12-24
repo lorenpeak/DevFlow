@@ -91,6 +91,15 @@ def init_db() -> None:
         conn.execute(_CREATE_TABLE_SQL)
         conn.execute(_CREATE_GENERATION_JOBS_SQL)
         conn.execute(_CREATE_GENERATION_JOBS_INDEX_SQL)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS coding_submissions (
+                session_id TEXT NOT NULL,
+                request_key TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                job_id TEXT NOT NULL REFERENCES generation_jobs(id),
+                PRIMARY KEY (session_id, request_key)
+            )
+        """)
         conn.execute(_CREATE_DOCUMENTS_SQL)
         conn.execute(_CREATE_DOCUMENT_VERSIONS_SQL)
         conn.execute(_CREATE_DOCUMENTS_INDEX_SQL)

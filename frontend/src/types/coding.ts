@@ -25,6 +25,7 @@ export type RunInfo = CodingConfig & Source & {
   parent_run_id?: string;
   resume_action?: ResumeAction;
   start_index?: number;
+  plan_pinned?: boolean;
   created_at: string;
   status: RunStatus;
   job_status: 'pending' | 'running' | 'completed' | 'failed';
@@ -62,7 +63,7 @@ export type Progress = {
   task_id?: string;
   message: string;
   payload: { attempt?: number; items?: CodingTask[]; summary?: string; kind?: string; commands?: string[];
-    ready?: boolean; checks?: Preflight['checks']; start_index?: number };
+    ready?: boolean; checks?: Preflight['checks']; start_index?: number; action?: ResumeAction };
 };
 export type CodingRun = RunInfo & {
   tasks: CodingTask[];

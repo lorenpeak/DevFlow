@@ -17,7 +17,10 @@ export function applyProgress(run: CodingRun, event: Progress): CodingRun {
     recent_events: [...run.recent_events.slice(-299), event],
   };
   if (['PLANNING_STARTED', 'PLAN_RESTORED'].includes(kind) && run.status === 'PENDING') next.status = 'PLANNING';
-  if (kind === 'PLAN_RESTORED') next.start_index = payload.start_index;
+  if (kind === 'PLAN_RESTORED') {
+    next.start_index = payload.start_index;
+    next.resume_action = payload.action ?? run.resume_action;
+  }
   if (kind === 'PLAN_CREATED' && !run.tasks.length) next.tasks = payload.items ?? [];
   if (kind === 'RUN_STARTED' && ['PENDING', 'PLANNING'].includes(run.status)) next.status = 'RUNNING';
   if (kind === 'RUN_PAUSED') next.status = 'PAUSED';
